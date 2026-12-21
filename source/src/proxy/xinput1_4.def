@@ -1,0 +1,17 @@
+LIBRARY xinput1_4
+EXPORTS
+    XInputGetState=gowrvr_XInputGetState @2
+    XInputSetState=gowrvr_XInputSetState @3
+    XInputGetCapabilities=gowrvr_XInputGetCapabilities @4
+    XInputEnable=stub_XInputEnable @5
+    XInputGetBatteryInformation=stub_XInputGetBatteryInformation @7
+    XInputGetKeystroke=stub_XInputGetKeystroke @8
+    XInputGetAudioDeviceIds=stub_XInputGetAudioDeviceIds @10
+    gowrvr_XInputGetStateEx @100 NONAME
+    stub_ord101 @101 NONAME
+    stub_ord102 @102 NONAME
+    stub_ord103 @103 NONAME
+    stub_ord104 @104 NONAME
+    stub_ord108 @108 NONAME
+    stub_ord109 @109 NONAME
+    gowrvr_Notice

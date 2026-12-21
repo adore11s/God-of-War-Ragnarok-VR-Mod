@@ -1,0 +1,4 @@
+God of War Ragnarok VR mod - build information
+xinput1_4.dll sha256: 3F90E99D1E12D2964862FECD48F1CF2BB2F21A8BA192E97A6CF6C6B0F11DC9AF
+source: gowrvr dev-20261221-1553
+built:  2026-12-21 15:53
