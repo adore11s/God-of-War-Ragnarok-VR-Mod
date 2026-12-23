@@ -160,7 +160,8 @@ std::atomic<int> g_screen2d{1};  // 0 off, 1 auto, 2 force
 unsigned g_lastSignals = 0xffffffff;
 // GoWR owner 2026-12-09 ("the welcome cards showed up late: they showed when i loaded an save and not in main menu"): the main
 // menu (vr/welcomerules.h MainMenu) - set by the scripts' UI_Hooks_OnFrontEndShellLoadedEvent (hk_VsNamedEvent), left at a
-// loading screen / the pause menu / 5 s of gameplay (ReadSignals); the welcome windows may show there (R1MainMenu)
+// loading screen / the pause menu / 5 s of gameplay (ReadSignals); since 2026-12-23 the welcome windows show on every screen, the
+// state is only told in the log (R1MainMenu)
 vr::welcomegate::MainMenu g_mainMenu;
 SRWLOCK g_mainMenuLock = SRWLOCK_INIT;
 std::atomic<bool> g_mainMenuOn{false};
@@ -280,7 +281,7 @@ unsigned ReadSignals() {
         g_mainMenuOn = g_mainMenu.on;
         ReleaseSRWLockExclusive(&g_mainMenuLock);
         if (left)
-            Log("r1: the main menu left (%s) - the welcome windows wait for the 3D view again",
+            Log("r1: the main menu left (%s)",
                 (s & kSigNoHero) ? "a loading screen" : (s & kSigPauseMenu) ? "the pause menu" : "5 s of gameplay");
     }
     return s;
@@ -650,7 +651,7 @@ int __fastcall hk_VsNamedEvent(void* L) {
         const bool up = g_mainMenu.Event(s);
         g_mainMenuOn = g_mainMenu.on;
         ReleaseSRWLockExclusive(&g_mainMenuLock);
-        if (up) Log("r1: the main menu is up (UI_Hooks_OnFrontEndShellLoadedEvent) - the welcome windows may show there");
+        if (up) Log("r1: the main menu is up (UI_Hooks_OnFrontEndShellLoadedEvent)");
         if (!strcmp(s, "UI_Hooks_EnterSettingsFromFrontEnd") ||
             (ContainsNoCase(s, "EnterSettings") && !PauseMenuOpen())) {
             g_frontEndOptionsLoads = g_loadsFinished.load();

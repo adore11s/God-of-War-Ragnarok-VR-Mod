@@ -1811,7 +1811,8 @@ int FpTick(bool vr) {
                     static const int bowHand = config::GetFloat("bow_hand", 1.f) > 0.5f ? 1 : 0;
                     if (AtreusBowInHand()) held[bowHand] = 4;
                 } else if (CurrentWeapon() == 2) {
-                    if (!BladesOutRaw()) held[0] = held[1] = 2;
+                    // (GoWR owner 2026-12-23: the left Blade stays in the hand while the right one is thrown)
+                    for (int side = 0; side < 2; ++side) held[side] = !BladesOutRaw() || BladeStaysHeld(side) ? 2 : 0;
                 } else if (CurrentWeapon() == 3) {
                     held[1] = 3;
                 } else if (CurrentWeapon() == 4) {
@@ -1903,6 +1904,7 @@ int FpTick(bool vr) {
                 // open during the throw"): the held-Blades hand pose (the game's grip / 2018's learned idle hand, D-088 v2)
                 // stayed a fist while the Blades flew. While they are out on a throw / L2 move (drawbody's Blades v2: from
                 // the throw until they are back in the hands) both hands are open (curl 0: the relaxed 4 deg bend).
+                // Owner 2026-12-23: only the right one - the left Blade stays in its fist (BladeStaysHeld)
                 // gowrvr.ini blades_throw_open_hands 0 = off
                 // (opening / closing at 8 units a second, as fast as a fist closes - no single-frame snap)
                 static const bool throwOpen = config::GetFloat("blades_throw_open_hands", 1.f) > 0.5f;
@@ -1911,7 +1913,7 @@ int FpTick(bool vr) {
                 const ULONGLONG tNow = GetTickCount64();
                 const float odt = openAt[h] ? fminf((float)(tNow - openAt[h]) * 0.001f, 0.1f) : 0.f;
                 openAt[h] = tNow;
-                const float target = throwOpen && CurrentWeapon() == 2 && BladesThrownOut() ? 1.f : 0.f;
+                const float target = throwOpen && CurrentWeapon() == 2 && BladesThrownOut() && !BladeStaysHeld(h) ? 1.f : 0.f;
                 openW[h] += fmaxf(-8.f * odt, fminf(8.f * odt, target - openW[h]));
                 if (openW[h] > 0.001f) {
                     plan.fingers[h] = true;

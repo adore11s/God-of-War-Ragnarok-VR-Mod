@@ -1175,6 +1175,51 @@ bool NoticeQuad(XrCompositionLayerQuad* q) {
     return true;
 }
 
+// GoW 2018 D-318: the welcome window and its pointer dot as quads this frame (out[0], out[1]; returned: 0 none, 1 the window, 2
+// with the dot); eyes = the two eyes' poses. GoWR owner 2026-12-23 ("the welcome cards should show up even in flat screen like
+// fahrenheit vr mod does it"): one function for every kind of frame - the 3D view, the flat screen, and the last picture shown
+// again between the two (HoldSwitchFrame, a lone flat frame) - so the window is there from the first frame the headset shows
+// until START and never blinks out. Its picture goes up in its own small recording: never call it inside the frame's blits
+int WelcomeQuads(const Pose eyes[2], XrCompositionLayerQuad out[2]) {
+    float head[3], q1[4], hq[4];
+    for (int j = 0; j < 3; ++j) head[j] = 0.5f * (eyes[0].p[j] + eyes[1].p[j]);
+    // the head's orientation: the two eyes' averaged (as the HUD quads, D-246)
+    memcpy(q1, eyes[1].q, sizeof(q1));
+    const float* q0 = eyes[0].q;
+    if (q0[0] * q1[0] + q0[1] * q1[1] + q0[2] * q1[2] + q0[3] * q1[3] < 0.f)
+        for (float& v : q1) v = -v;
+    for (int j = 0; j < 4; ++j) hq[j] = q0[j] + q1[j];
+    const float hn = sqrtf(hq[0] * hq[0] + hq[1] * hq[1] + hq[2] * hq[2] + hq[3] * hq[3]);
+    if (hn > 1e-6f) for (float& v : hq) v /= hn;
+    // forward = q * (0,0,-1) * q^-1
+    const float x = hq[0], y = hq[1], z = hq[2], w = hq[3];
+    const float hf[3] = {-2.f * (x * z + w * y), -2.f * (y * z - w * x), -(1.f - 2.f * (x * x + y * y))};
+    AcquireSRWLockShared(&g_inputLock);
+    const InputSnapshot in = g_input;
+    ReleaseSRWLockShared(&g_inputLock);
+    PanelLayer wl;
+    if (!WelcomeFrame(in, head, hf, &wl) || !EnsureStaticSwapchain(g_welcomeSc, (uint32_t)wl.pw, (uint32_t)wl.ph, "welcome")) return 0;
+    if ((wl.dirty || !g_welcomeUploaded) && UploadStatic(g_welcomeSc, wl.pixels, "welcome")) g_welcomeUploaded = true;
+    if (!g_welcomeUploaded) return 0;
+    out[0] = XrCompositionLayerQuad{XR_TYPE_COMPOSITION_LAYER_QUAD, nullptr, 0x2u /*SOURCE_ALPHA, premultiplied*/, g_space,
+                                    XR_EYE_VISIBILITY_BOTH,
+                                    {g_welcomeSc.sc, {{0, 0}, {(int32_t)g_welcomeSc.w, (int32_t)g_welcomeSc.h}}, 0}, {}, {wl.w, wl.h}};
+    memcpy(&out[0].pose, &wl.pose, sizeof(out[0].pose));
+    if (!wl.cursor || !EnsureStaticSwapchain(g_cursorSc, 64, 64, "panel pointer")) return 1;
+    if (!g_cursorUploaded && UploadStatic(g_cursorSc, PanelCursorPixels(), "panel pointer")) g_cursorUploaded = true;
+    if (!g_cursorUploaded) return 1;
+    out[1] = XrCompositionLayerQuad{XR_TYPE_COMPOSITION_LAYER_QUAD, nullptr, 0x2u, g_space, XR_EYE_VISIBILITY_BOTH,
+                                    {g_cursorSc.sc, {{0, 0}, {64, 64}}, 0}, {}, {wl.cursorSize, wl.cursorSize}};
+    memcpy(&out[1].pose, &wl.cursorPose, sizeof(out[1].pose));
+    return 2;
+}
+// ... with the eyes as located for this frame (no 3D view of this frame's own)
+int WelcomeQuadsLocated(XrCompositionLayerQuad out[2]) {
+    Pose eyes[2];
+    for (int e = 0; e < 2; ++e) memcpy(&eyes[e], &g_views[e].pose, sizeof(Pose));
+    return WelcomeQuads(eyes, out);
+}
+
 // ---- VR summary in the log (GoW 2018: a tester sends gowvr.log, the next update fixes their setup) -----------------
 float Deg(float rad) { return rad * 57.2958f; }
 void LogSummary(bool stereo, int number) {
@@ -1379,8 +1424,11 @@ bool HoldSwitchFrame(ID3D12Resource* frame, bool flat) {
     if (!g_holdSince) g_holdSince = now;
     if (now - g_holdSince > maxMs) return false;  // never stuck: shown as it is after hold_ms
     XrCompositionLayerProjection proj{XR_TYPE_COMPOSITION_LAYER_PROJECTION, nullptr, 0, g_space, 2, g_lastPv};
-    const XrBaseHeader* layers[] = {g_lastKind == kLastQuad ? (const XrBaseHeader*)&g_lastQuadLayer : (const XrBaseHeader*)&proj};
-    SubmitLayers(layers, 1, true);
+    XrCompositionLayerQuad wel[2] = {{XR_TYPE_COMPOSITION_LAYER_QUAD}, {XR_TYPE_COMPOSITION_LAYER_QUAD}};
+    const int wn = WelcomeQuadsLocated(wel);  // (GoWR 2026-12-23: the welcome window stays up over it)
+    const XrBaseHeader* layers[3] = {g_lastKind == kLastQuad ? (const XrBaseHeader*)&g_lastQuadLayer : (const XrBaseHeader*)&proj,
+                                     (const XrBaseHeader*)&wel[0], (const XrBaseHeader*)&wel[1]};
+    SubmitLayers(layers, 1u + (uint32_t)wn, true);
     if (++g_holdFrames <= 5 || g_holdFrames % 100 == 0)
         Log("xr: %s frame %llux%u (needs %ux%u) - the last %s shown again (%llu held)", flat ? "flat" : "stereo",
             (unsigned long long)fd.Width, fd.Height, ew, eh, g_lastKind == kLastQuad ? "screen" : "stereo view",
@@ -1404,19 +1452,15 @@ void EndFrame(IDXGISwapChain3* sc, ID3D12Resource* eye0, ID3D12Resource* eye1, c
     }
     static const bool screenOn = config::GetFloat("screen_2d", 1.f) > 0.5f;
     if (bb && screenOn) {
-        // GoWR owner 2026-12-09 ("the welcome cards showed up late: they showed when i loaded an save and not in main menu"): at
-        // the main menu (its frames are the game's flat picture) the welcome windows show over the screen (vr/welcomerules.h,
-        // below); every other flat frame keeps them waiting
-        // (17:44, "welcome cards late again": its Options too - the owner opened them 2.2 s after the main menu came up)
-        const bool menuWelcome = stereo::R1MainMenu();
-        if (!menuWelcome) WelcomeFlatFrame();  // GoW 2018 D-318: the welcome window waits for the 3D view
         ++g_monoRun;
         // (only right after the stereo view: after a while on the flat screen the last stereo image is old)
         const bool lone = g_monoRun < 3 && g_haveLastPv && g_lastKind == kLastProjection;
         if (g_frame.shouldRender && g_viewsValid && lone) {  // repeat the last stereo layer (its last released images)
             XrCompositionLayerProjection layer{XR_TYPE_COMPOSITION_LAYER_PROJECTION, nullptr, 0, g_space, 2, g_lastPv};
-            const XrBaseHeader* layers[] = {(const XrBaseHeader*)&layer};
-            SubmitLayers(layers, 1, true);
+            XrCompositionLayerQuad wel[2] = {{XR_TYPE_COMPOSITION_LAYER_QUAD}, {XR_TYPE_COMPOSITION_LAYER_QUAD}};
+            const int wn = WelcomeQuadsLocated(wel);
+            const XrBaseHeader* layers[3] = {(const XrBaseHeader*)&layer, (const XrBaseHeader*)&wel[0], (const XrBaseHeader*)&wel[1]};
+            SubmitLayers(layers, 1u + (uint32_t)wn, true);
             bb->Release();
             return;
         }
@@ -1453,7 +1497,7 @@ void EndFrame(IDXGISwapChain3* sc, ID3D12Resource* eye0, ID3D12Resource* eye1, c
         uint32_t nLayers = ok ? 1u : 0u;
         // the VR settings panel next to the screen while the pause menu is open (panel_gowr.cpp)
         XrCompositionLayerQuad panelQ{XR_TYPE_COMPOSITION_LAYER_QUAD}, cursorQ{XR_TYPE_COMPOSITION_LAYER_QUAD};
-        XrCompositionLayerQuad menuWelQ{XR_TYPE_COMPOSITION_LAYER_QUAD}, menuWelCur{XR_TYPE_COMPOSITION_LAYER_QUAD};  // (the main menu)
+        XrCompositionLayerQuad wel[2] = {{XR_TYPE_COMPOSITION_LAYER_QUAD}, {XR_TYPE_COMPOSITION_LAYER_QUAD}};  // (the welcome window)
         // GoWR owner 2026-12-09: the ENABLE CHEATS window on the screen's other side, with its own pointer dot (the panel's
         // dot image, g_cursorSc)
         XrCompositionLayerQuad cheatsQ{XR_TYPE_COMPOSITION_LAYER_QUAD}, cursor2Q{XR_TYPE_COMPOSITION_LAYER_QUAD};
@@ -1511,45 +1555,9 @@ void EndFrame(IDXGISwapChain3* sc, ID3D12Resource* eye0, ID3D12Resource* eye1, c
                     }
                 }
             }
-            // GoWR owner 2026-12-09: the welcome windows over the main menu's screen - the same window and pointer dot as in the
-            // 3D view (the stereo path below), the head from the located views
-            if (menuWelcome) {
-                float q0[4], q1[4];
-                for (int j = 0; j < 4; ++j) {
-                    q0[j] = (&g_views[0].pose.orientation.x)[j];
-                    q1[j] = (&g_views[1].pose.orientation.x)[j];
-                }
-                if (q0[0] * q1[0] + q0[1] * q1[1] + q0[2] * q1[2] + q0[3] * q1[3] < 0.f)
-                    for (float& v : q1) v = -v;
-                float hq[4] = {q0[0] + q1[0], q0[1] + q1[1], q0[2] + q1[2], q0[3] + q1[3]};
-                const float hn = sqrtf(hq[0] * hq[0] + hq[1] * hq[1] + hq[2] * hq[2] + hq[3] * hq[3]);
-                if (hn > 1e-6f) for (float& v : hq) v /= hn;
-                const float x = hq[0], y = hq[1], z = hq[2], w = hq[3];
-                const float hf[3] = {-2.f * (x * z + w * y), -2.f * (y * z - w * x), -(1.f - 2.f * (x * x + y * y))};
-                PanelLayer wl;
-                if (WelcomeFrame(in, head, hf, &wl) &&
-                    EnsureStaticSwapchain(g_welcomeSc, (uint32_t)wl.pw, (uint32_t)wl.ph, "welcome")) {
-                    if ((wl.dirty || !g_welcomeUploaded) && UploadStatic(g_welcomeSc, wl.pixels, "welcome")) g_welcomeUploaded = true;
-                    if (g_welcomeUploaded) {
-                        menuWelQ = XrCompositionLayerQuad{XR_TYPE_COMPOSITION_LAYER_QUAD, nullptr, 0x2u /*SOURCE_ALPHA, premultiplied*/,
-                                                          g_space, XR_EYE_VISIBILITY_BOTH,
-                                                          {g_welcomeSc.sc, {{0, 0}, {(int32_t)g_welcomeSc.w, (int32_t)g_welcomeSc.h}}, 0},
-                                                          {}, {wl.w, wl.h}};
-                        memcpy(&menuWelQ.pose, &wl.pose, sizeof(menuWelQ.pose));
-                        layers[nLayers++] = (const XrBaseHeader*)&menuWelQ;
-                        if (wl.cursor && EnsureStaticSwapchain(g_cursorSc, 64, 64, "panel pointer")) {
-                            if (!g_cursorUploaded && UploadStatic(g_cursorSc, PanelCursorPixels(), "panel pointer")) g_cursorUploaded = true;
-                            if (g_cursorUploaded) {
-                                menuWelCur = XrCompositionLayerQuad{XR_TYPE_COMPOSITION_LAYER_QUAD, nullptr, 0x2u, g_space,
-                                                                    XR_EYE_VISIBILITY_BOTH, {g_cursorSc.sc, {{0, 0}, {64, 64}}, 0}, {},
-                                                                    {wl.cursorSize, wl.cursorSize}};
-                                memcpy(&menuWelCur.pose, &wl.cursorPose, sizeof(menuWelCur.pose));
-                                layers[nLayers++] = (const XrBaseHeader*)&menuWelCur;
-                            }
-                        }
-                    }
-                }
-            }
+            // the welcome window over the screen, whatever it shows (GoWR owner 2026-12-23: the start logos, loading, menus, videos)
+            const int wn = WelcomeQuadsLocated(wel);
+            for (int k = 0; k < wn; ++k) layers[nLayers++] = (const XrBaseHeader*)&wel[k];
         }
         XrCompositionLayerQuad noticeQ{XR_TYPE_COMPOSITION_LAYER_QUAD};
         if (ok && NoticeQuad(&noticeQ)) layers[nLayers++] = (const XrBaseHeader*)&noticeQ;  // (2026-12-01)
@@ -1659,54 +1667,8 @@ void EndFrame(IDXGISwapChain3* sc, ID3D12Resource* eye0, ID3D12Resource* eye1, c
     // GoW 2018 D-318 (v0.3.0, playbook 11.4): the welcome windows (first start of this mod version; mandatory, following
     // the head slowly) - while one is up the HUD quads give it their layers (projection + window + pointer = 3; SteamVR
     // takes 16). Decided and uploaded (its own small recording) before the eye copies, so the HUD copies are skipped
-    XrCompositionLayerQuad welQ{XR_TYPE_COMPOSITION_LAYER_QUAD}, welCur{XR_TYPE_COMPOSITION_LAYER_QUAD};
-    bool welcome = false, welCursor = false;
-    if (ok) {
-        AcquireSRWLockShared(&g_inputLock);
-        const InputSnapshot win = g_input;
-        ReleaseSRWLockShared(&g_inputLock);
-        const Pose* ep = used && used->valid ? used->pose : nullptr;
-        float head[3], q0[4], q1[4];
-        for (int j = 0; j < 3; ++j) {
-            const float a = ep ? ep[0].p[j] : (&g_views[0].pose.position.x)[j];
-            const float b = ep ? ep[1].p[j] : (&g_views[1].pose.position.x)[j];
-            head[j] = 0.5f * (a + b);
-        }
-        for (int j = 0; j < 4; ++j) {
-            q0[j] = ep ? ep[0].q[j] : (&g_views[0].pose.orientation.x)[j];
-            q1[j] = ep ? ep[1].q[j] : (&g_views[1].pose.orientation.x)[j];
-        }
-        // the head's orientation: the two eyes' averaged (as the HUD quads, D-246); its forward (0, 0, -1)
-        if (q0[0] * q1[0] + q0[1] * q1[1] + q0[2] * q1[2] + q0[3] * q1[3] < 0.f)
-            for (float& v : q1) v = -v;
-        float hq[4] = {q0[0] + q1[0], q0[1] + q1[1], q0[2] + q1[2], q0[3] + q1[3]};
-        const float hn = sqrtf(hq[0] * hq[0] + hq[1] * hq[1] + hq[2] * hq[2] + hq[3] * hq[3]);
-        if (hn > 1e-6f) for (float& v : hq) v /= hn;
-        // forward = q * (0,0,-1) * q^-1
-        const float x = hq[0], y = hq[1], z = hq[2], w = hq[3];
-        const float hf[3] = {-2.f * (x * z + w * y), -2.f * (y * z - w * x), -(1.f - 2.f * (x * x + y * y))};
-        PanelLayer wl;
-        if (WelcomeFrame(win, head, hf, &wl) && EnsureStaticSwapchain(g_welcomeSc, (uint32_t)wl.pw, (uint32_t)wl.ph, "welcome")) {
-            if ((wl.dirty || !g_welcomeUploaded) && UploadStatic(g_welcomeSc, wl.pixels, "welcome")) g_welcomeUploaded = true;
-            if (g_welcomeUploaded) {
-                welcome = true;
-                welQ = XrCompositionLayerQuad{XR_TYPE_COMPOSITION_LAYER_QUAD, nullptr, 0x2u /*SOURCE_ALPHA, premultiplied*/,
-                                              g_space, XR_EYE_VISIBILITY_BOTH,
-                                              {g_welcomeSc.sc, {{0, 0}, {(int32_t)g_welcomeSc.w, (int32_t)g_welcomeSc.h}}, 0},
-                                              {}, {wl.w, wl.h}};
-                memcpy(&welQ.pose, &wl.pose, sizeof(welQ.pose));
-                if (wl.cursor && EnsureStaticSwapchain(g_cursorSc, 64, 64, "panel pointer")) {
-                    if (!g_cursorUploaded && UploadStatic(g_cursorSc, PanelCursorPixels(), "panel pointer")) g_cursorUploaded = true;
-                    if (g_cursorUploaded) {
-                        welCursor = true;
-                        welCur = XrCompositionLayerQuad{XR_TYPE_COMPOSITION_LAYER_QUAD, nullptr, 0x2u, g_space, XR_EYE_VISIBILITY_BOTH,
-                                                        {g_cursorSc.sc, {{0, 0}, {64, 64}}, 0}, {}, {wl.cursorSize, wl.cursorSize}};
-                        memcpy(&welCur.pose, &wl.cursorPose, sizeof(welCur.pose));
-                    }
-                }
-            }
-        }
-    }
+    XrCompositionLayerQuad wel[2] = {{XR_TYPE_COMPOSITION_LAYER_QUAD}, {XR_TYPE_COMPOSITION_LAYER_QUAD}};
+    const int welcome = !ok ? 0 : used && used->valid ? WelcomeQuads(used->pose, wel) : WelcomeQuadsLocated(wel);
     // GoW 2018 D-246 the HUD as its own quad per eye (hud12): copied into its swapchain in this recording
     int hudIdx[2] = {-1, -1};
     uint32_t hudW[2] = {}, hudH[2] = {};
@@ -2087,10 +2049,7 @@ void EndFrame(IDXGISwapChain3* sc, ID3D12Resource* eye0, ID3D12Resource* eye1, c
                     (unsigned long long)g_hudQuads);
         }
     }
-    if (ok && welcome) {  // D-318
-        layers[nLayers++] = (const XrBaseHeader*)&welQ;
-        if (welCursor) layers[nLayers++] = (const XrBaseHeader*)&welCur;
-    }
+    for (int k = 0; ok && k < welcome; ++k) layers[nLayers++] = (const XrBaseHeader*)&wel[k];  // D-318
     // the notice card (2026-12-01) on top - within the 16 layers SteamVR takes
     XrCompositionLayerQuad noticeQ{XR_TYPE_COMPOSITION_LAYER_QUAD};
     if (ok && nLayers < 16 && NoticeQuad(&noticeQ)) layers[nLayers++] = (const XrBaseHeader*)&noticeQ;

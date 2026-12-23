@@ -13,6 +13,7 @@
 #include "../fp/cheatrules.h"
 #include "../input/vpad_gowr.h"
 #include "../frame/rendersize_gowr.h"
+#include "../stereo/rvseam.h"
 #include <windows.h>
 #include <atomic>
 #include <cmath>
@@ -21,7 +22,7 @@
 
 #include "welcomerules.h"
 
-namespace gowvr::stereo { bool PauseMenuOpen(); bool FrontEndOptionsOpen(); bool R1MainMenu(); }
+namespace gowvr::stereo { bool PauseMenuOpen(); bool FrontEndOptionsOpen(); bool R1MainMenu(); bool R1Flat2DNow(); }
 
 namespace gowvr::vr {
 namespace {
@@ -44,7 +45,7 @@ const float kSpeeds[] = {0.2f, 0.3f, 0.4f, 0.5f, 0.6f, 0.7f, 0.8f, 0.9f, 1.0f};
 const int kSnaps[] = {15, 30, 45, 60, 90};
 const int kSizes[] = {1440, 1728, 2048, 2304, 2560, 2816};
 // playbook 11.5 revision 35 / 38 (owner, every port): "Camera closer (third person)" - Off .. 2 m in 25 cm steps, then
-// 2.5 .. 5 m in 50 cm steps; default 2 m (gowrvr.ini camera_forward, metres; stereo/rvseam ThirdPersonPushTick)
+// 2.5 .. 5 m in 50 cm steps; default 25 cm (gowrvr.ini camera_forward, metres; stereo/rvseam ThirdPersonPushTick)
 const float kCamSteps[] = {0.f, 0.25f, 0.5f, 0.75f, 1.f, 1.25f, 1.5f, 1.75f, 2.f, 2.5f, 3.f, 3.5f, 4.f, 4.5f, 5.f};
 constexpr int kCamCount = (int)(sizeof(kCamSteps) / sizeof(kCamSteps[0]));
 
@@ -152,11 +153,11 @@ void Apply(Action a) {
         }
         case kPadXbox: input::SetPadMode(0); break;
         // GoWR owner 2026-12-09 ("when you press the playstation button in vr panel, it will create a welcome message"): the
-        // PLAYSTATION BUTTONS window (the touchpad, the PSVR2 Toolkit) - shown once the game's 3D view is back
+        // PLAYSTATION BUTTONS window (the touchpad, the PSVR2 Toolkit) - at once, over the pause screen (2026-12-23)
         case kPadPs:
             input::SetPadMode(1);
             WelcomeShowPlayStation();
-            Log("panel: PlayStation buttons - the PLAYSTATION BUTTONS window asked (shown in the game)");
+            Log("panel: PlayStation buttons - the PLAYSTATION BUTTONS window asked");
             break;
         case kWallsOn: config::SetFloat("walls_f1", 1.f); break;
         case kWallsOff: config::SetFloat("walls_f1", 0.f); break;
@@ -180,13 +181,13 @@ void Apply(Action a) {
         case kCompassHead: config::SetFloat("compass_fp", 1.f); break;
         case kCamDown:  // playbook 11.5: saved at once, clamped to the range when read (rvseam)
         case kCamUp: {
-            int i = Nearest(kCamSteps, config::GetFloat("camera_forward", 2.f)) + (a == kCamUp ? 1 : -1);
+            int i = Nearest(kCamSteps, config::GetFloat("camera_forward", stereo::kCameraForwardDefault)) + (a == kCamUp ? 1 : -1);
             i = i < 0 ? 0 : i >= kCamCount ? kCamCount - 1 : i;
             config::SetFloat("camera_forward", kCamSteps[i]);
             break;
         }
-        // GoWR owner 2026-12-09: the controls windows (FIRST PERSON, ATREUS' BOW, VR CONTROLS) again, once the game is back
-        case kShowControls: WelcomeReplayControls(); Log("panel: the VR controls windows asked again - shown in the game"); break;
+        // GoWR owner 2026-12-09: the controls windows (FIRST PERSON, ATREUS' BOW, VR CONTROLS) again - at once (2026-12-23)
+        case kShowControls: WelcomeReplayControls(); Log("panel: the VR controls windows asked again"); break;
         // GoWR owner 2026-12-09: the ENABLE CHEATS window - a step down / up (fp/cheatrules.h kSteps), the defaults back
         case kDmgDown:
         case kDmgUp:
@@ -239,7 +240,7 @@ void Apply(Action a) {
         Motion() ? "on" : "off", ClimbManual() ? "manual" : "game", RowManual() ? "manual" : "game",
         CompassHead() ? "head" : "always");
     if (a == kCamDown || a == kCamUp)
-        Log("panel: camera closer (third person) %.2f m (camera_forward)", config::GetFloat("camera_forward", 2.f));
+        Log("panel: camera closer (third person) %.2f m (camera_forward)", config::GetFloat("camera_forward", stereo::kCameraForwardDefault));
 }
 
 // D-317 (GoW 2018 owner: "redo the VR panel with that kind of background - light shapes on the grey, your own shapes"):
@@ -394,9 +395,8 @@ void Layout(wchar_t* stepText, wchar_t* sizeText, wchar_t* handText, wchar_t* ca
     for (int i = 0; i < n; ++i) {
         const Row& r = rows[i];
         const int y = kTop + i * kRow + kButtonY;
-        if (r.single) {  // one button across (asked: lit, with what happens next)
-            const bool asked = WelcomeReplayPending();
-            AddButton(40, y, 920, kButtonH, r.a, asked ? L"Shown when you're back in the game" : r.ta, asked);
+        if (r.single) {  // one button across
+            AddButton(40, y, 920, kButtonH, r.a, r.ta, false);
         } else if (r.tc) {  // GoW 2018 D-294: three choices across the same width (40 .. 960, gaps 40)
             AddButton(40, y, 280, kButtonH, r.a, r.ta, r.sel == 0);
             AddButton(360, y, 280, kButtonH, r.b, r.tb, r.sel == 1);
@@ -406,7 +406,7 @@ void Layout(wchar_t* stepText, wchar_t* sizeText, wchar_t* handText, wchar_t* ca
             AddButton(520, y, 440, kButtonH, r.b, r.tb, !r.selA && !r.none);
         } else {
             // playbook 11.5: the camera row's "-" greyed at Off, "+" at the largest step (kNone: not pointable)
-            const float cam = config::GetFloat("camera_forward", 2.f);
+            const float cam = config::GetFloat("camera_forward", stereo::kCameraForwardDefault);
             const bool camRow = r.value == 3;
             const bool downOff = camRow && cam <= 0.001f, upOff = camRow && cam >= kCamSteps[kCamCount - 1] - 0.001f;
             AddButton(40, y, 140, kButtonH, downOff ? kNone : r.a, L"\x2212", false);
@@ -415,7 +415,7 @@ void Layout(wchar_t* stepText, wchar_t* sizeText, wchar_t* handText, wchar_t* ca
     }
     swprintf_s(handText, 32, L"%.0f\x00b0", fp::HandAngle());
     {
-        const float cam = config::GetFloat("camera_forward", 2.f);
+        const float cam = config::GetFloat("camera_forward", stereo::kCameraForwardDefault);
         if (cam <= 0.001f) swprintf_s(camText, 32, L"Off");
         else swprintf_s(camText, 32, L"%.2f m", cam);
     }
@@ -624,19 +624,18 @@ void SmoothAim(int hand, float p[3], float d[3]) {
 // slowly and are mandatory". Drawn with Direct2D + DirectWrite (colour emoji, the built-in Montserrat) into a
 // premultiplied bitmap, the panel's pattern behind, rounded (welcome_draw.cpp, shared with tools/welcome_preview).
 constexpr float kWelW = 1.3f, kWelDist = 1.6f;  // metres wide, metres in front of the head
-// gowrvr.ini welcome_seen below this = shown. 1 = GoWR's first welcome set (2026-11-17); 2 = the PERFORMANCE and
-// ATREUS' BOW windows added (owner 2026-12-09) - playbook 11.4: a new window raises the version, so players who saw the
-// older set see the new set once
-constexpr int kWelcomeVersion = 2;
+// GoWR owner 2026-12-23 ("the welcome cards should show up even in flat screen like fahrenheit vr mod does it"): when and to
+// whom - vr/welcomerules.h (up from the first frame the headset shows, on any screen, until START)
+using welcomegate::kWelcomeVersion;
 int g_wPage = 0, g_wDrawnPage = -1;
 bool g_wHover = false, g_wDrawnHover = false;
 std::atomic<bool> g_wActive{false};
 bool g_wDone = false, g_wPlaced = false;
 float g_wYaw = 0.f, g_wPos[3] = {};
-double g_wStereoSince = 0.0, g_wLastT = 0.0;
+double g_wSince = 0.0, g_wLastT = 0.0;  // (since: the first frame the headset showed while a window waits)
 bool g_wAltArmed = false;  // D-331: the keyboard / gamepad press counts only once released since the window showed
 // GoWR owner 2026-12-09 (the panel's "VR controls - Show again"): the controls windows FIRST PERSON, ATREUS' BOW, VR CONTROLS
-// replayed - asked by the panel (a 2D screen), shown once the game's 3D view is back; welcome_seen is not written by it
+// replayed - asked by the panel, shown at once over the same screen (2026-12-23); welcome_seen is not written by it
 constexpr int kControlsFirstPage = 3;  // FIRST PERSON (welcome_draw.h: then ATREUS' BOW, VR CONTROLS - the last page)
 std::atomic<bool> g_wReplayAsked{false};
 bool g_wReplay = false;
@@ -657,7 +656,7 @@ bool WelcomeNext(const char* how) {
         g_wDone = g_wResume.done;
         g_wActive = false;
         g_wDrawnPage = -1;
-        g_wStereoSince = 0.0;
+        g_wSince = 0.0;
         g_capture[0] = g_capture[1] = false;
         Log("welcome: OK (%s) - the PLAYSTATION BUTTONS window closed%s", how,
             g_wDone ? "" : " (the windows that were being shown go on)");
@@ -703,7 +702,6 @@ double NowS() {
 bool WelcomeActive() { return g_wActive.load(); }
 void WelcomeReplayControls() { g_wReplayAsked = true; }
 void WelcomeShowPlayStation() { g_wPsAsked = true; }
-bool WelcomeReplayPending() { return g_wReplayAsked.load() || (g_wReplay && !g_wActive.load()); }
 
 bool WelcomeTakesEnter() {
     static std::atomic<bool> held{false};  // Enter still down from a welcome window
@@ -718,13 +716,6 @@ bool WelcomeTakesEnter() {
     return false;
 }
 
-void WelcomeFlatFrame() {
-    g_wStereoSince = 0.0;  // the 3 s count starts again at the next 3D frames
-    if (g_wActive.exchange(false)) Log("welcome: a 2D screen - window %d hidden until the 3D view is back (D-318)", g_wPage + 1);
-    g_wPlaced = false;
-    g_capture[0] = g_capture[1] = false;
-}
-
 bool WelcomeFrame(const InputSnapshot& in, const float head[3], const float headFwd[3], PanelLayer* out) {
     const double now = NowS();
     const float dt = g_wLastT > 0.0 ? (float)fmin(now - g_wLastT, 0.1) : 0.f;
@@ -735,7 +726,7 @@ bool WelcomeFrame(const InputSnapshot& in, const float head[3], const float head
         g_wActive = false;
         g_wPage = g_wFirst = kControlsFirstPage;
         g_wDrawnPage = -1;
-        g_wStereoSince = 0.0;
+        g_wSince = 0.0;
         Log("welcome: the VR controls windows (%d of %d on) asked again from the panel", kControlsFirstPage + 1, kWelPages);
     }
     if (g_wPsAsked.exchange(false) && !g_wPs) {  // (the panel's PlayStation button)
@@ -745,37 +736,30 @@ bool WelcomeFrame(const InputSnapshot& in, const float head[3], const float head
         g_wActive = false;
         g_wPage = g_wFirst = kPsPage;
         g_wDrawnPage = -1;
-        g_wStereoSince = 0.0;
-        Log("welcome: the PLAYSTATION BUTTONS window asked from the panel - shown once the game's 3D view is back");
+        g_wSince = 0.0;
+        Log("welcome: the PLAYSTATION BUTTONS window asked from the panel");
     }
     if (g_wDone) return false;
-    if (!g_wReplay && !g_wPs && config::GetFloat("welcome_seen", 0.f) >= (float)kWelcomeVersion) {
+    if (!g_wReplay && !g_wPs && welcomegate::Seen(config::GetFloat("welcome_seen", 0.f))) {
         g_wDone = true;
         Log("welcome: already seen (gowrvr.ini welcome_seen %.0f) - not shown (D-318)", config::GetFloat("welcome_seen", 0.f));
         return false;
     }
-    // ~3 s into the 3D view (not during a cutscene: GoWR fp::InCinematic, the game's IsInCinematicMode). GoWR owner 2026-12-09
-    // ("the welcome cards showed up late: they showed when i loaded an save and not in main menu"): the main menu counts too -
-    // the game's cinematic flag is on there and its frames are the game's flat picture (vr/welcomerules.h; xr.cpp draws the
-    // window over that screen)
+    // GoWR owner 2026-12-23: called in every frame the headset shows - the 3D view, the flat screen, the last picture shown again
+    // (vr/xr.cpp WelcomeQuads): the first of them brings the window up (welcome_delay_s 0), nothing takes it away until START
     if (!g_wActive.load()) {
-        welcomegate::Frame wf;
-        wf.rendering = true;
-        wf.cinematic = fp::InCinematic();
-        wf.mainMenu = stereo::R1MainMenu();
-        wf.menuOptions = stereo::FrontEndOptionsOpen();
-        if (!welcomegate::Counts(wf)) { g_wStereoSince = 0.0; return false; }
-        if (g_wStereoSince == 0.0) g_wStereoSince = now;
-        // (GoWR owner 2026-12-09 17:44, "welcome cards late again": at the main menu 1 s, its Options counting too)
-        static const double delay = config::GetFloat("welcome_delay_s", 3.f);
-        static const double menuDelay = config::GetFloat("welcome_menu_delay_s", 1.f);
-        if (now - g_wStereoSince < welcomegate::DelayS(wf.mainMenu, g_wReplay || g_wPs, delay, menuDelay)) return false;
+        if (g_wSince == 0.0) g_wSince = now;
+        static const double delay = config::GetFloat("welcome_delay_s", (float)welcomegate::kDelayDefaultS);
+        if (now - g_wSince < welcomegate::DelayS(g_wReplay || g_wPs, delay)) return false;
         if (!MakeD2D()) { g_wDone = true; g_wPs = false; return false; }
         g_wActive = true;
+        g_wPlaced = false;  // (straight in front of the head when it comes up)
         g_wDrawnPage = -1;
         g_wAltArmed = false;  // D-331: a key / pad button already held (in play) does not count
-        if (g_wPs) Log("welcome: the PLAYSTATION BUTTONS window shown (the panel's PlayStation button)");
-        else Log("welcome: window %d of %d shown (D-318)", g_wPage + 1, kWelPages);
+        const char* over = stereo::PauseMenuOpen() ? "the pause menu" : stereo::R1MainMenu() ? "the main menu"
+                           : stereo::R1Flat2DNow() ? "a flat screen" : "the game's picture";
+        if (g_wPs) Log("welcome: the PLAYSTATION BUTTONS window shown over %s (the panel's PlayStation button)", over);
+        else Log("welcome: window %d of %d shown over %s - stays until START (D-318)", g_wPage + 1, kWelPages, over);
     }
     // follows the view slowly: its direction eases toward the head's (yaw, 0.6 s), its height with the head's (0.4 s)
     float fx = headFwd[0], fz = headFwd[2];
@@ -949,13 +933,13 @@ bool PanelFrame(const InputSnapshot& in, const Pose& screen, float screenW, cons
     }
     // redraw when a value or the hovered button changed (values: also changed with a gowrvr.ini edit)
     char state[160];
-    sprintf_s(state, "%d %.2f %.0f %d %d %.0f %d %d %d %d %d %d %d %d %.0f %d %d %d %d %.2f %d", Snap() ? 1 : 0,
+    sprintf_s(state, "%d %.2f %.0f %d %d %.0f %d %d %d %d %d %d %d %d %.0f %d %d %d %d %.2f", Snap() ? 1 : 0,
               config::GetFloat("turn_speed", 1.f),
               config::GetFloat("snap_turn_degrees", 45.f), input::PadMode(), Walls() ? 1 : 0,
               config::GetFloat("render_size", 2048.f), frame::AutoRenderSize(), FinisherTp() ? 1 : 0, Afr() ? 1 : 0,
               Motion() ? 1 : 0, fp::FpEnabled(1) ? 1 : 0, fp::FpEnabled(3) ? 1 : 0, BarsHand() ? 1 : 0, AimPress() ? 1 : 0,
               fp::HandAngle(), ClimbManual() ? 1 : 0, RowManual() ? 1 : 0, CompassHead() ? 1 : 0,
-              Mono() ? 1 : 0, config::GetFloat("camera_forward", 2.f), WelcomeReplayPending() ? 1 : 0);
+              Mono() ? 1 : 0, config::GetFloat("camera_forward", stereo::kCameraForwardDefault));
     if (hover != g_hover || strcmp(state, g_lastState) != 0 || g_needDraw) {
         g_hover = hover;
         strcpy_s(g_lastState, state);

@@ -22,7 +22,7 @@ bool PauseMenuOpen();
 // playbook 10.6: the game's Options screen opened from the main menu (UI_Hooks_EnterSettingsFromFrontEnd .. Exit)
 bool FrontEndOptionsOpen();
 // GoWR owner 2026-12-09: the game's main menu is up (vr/welcomerules.h MainMenu: its shell's named event until a loading screen,
-// the pause menu or 5 s of gameplay) - the welcome windows show there too (any thread)
+// the pause menu or 5 s of gameplay) - told in the log (any thread)
 bool R1MainMenu();
 int R1LoadsFinished();  // GoW 2018 D-271: loading states ended this session
 bool R1Flat2DNow();  // the last kick was a flat 2D screen frame (pause menu / loading) in VR

@@ -47,6 +47,16 @@
 //    round the player's hand, the chain from the hand to the Blade in one piece. A throw keeps the game's flight;
 //  - the CHAIN joints learn their in-hand place only outside a held attack and outside a follow (learnChain): an attack
 //    never swings them out of the hand.
+//
+// GoWR owner 2026-12-23 ("i want the throwing blade mechanic (holding L2 and doing throw gesture in first person) make it so
+// that the left blade stays in hand and right hand still goes out of my hand like it should"). GoW 2018's rule (D-055 /
+// D-063 / D-077: both Blades free in a throw) let both hands follow the game. MEASURED: in every recorded throw (four
+// owner traces, 28 Nov .. 15 Dec) the game's own LEFT Blade never left its hand (attBladeToss*: 0.11 .. 0.31 m from its
+// wrist, its in-hand place), only the RIGHT one flew (2 .. 12 m); the same in the clips (r_heroa00.wad: attBladeTossEnter,
+// attBladesElementalToss: left 0.11 m, right up to 6.2 m). Following the game's left hand all the same, the drawn left Blade
+// sat 12.8 cm / 57 deg (median) off its grip in the VR hand for the whole throw, its chain up to 1.25 m, the fist open. Now
+// a throw / L2 move takes out only the RIGHT Blade (leftStays, State::both, Out): the left one is held as always - Blade,
+// chain, rope, fist and weight. A rule 2 spin still whirls both.
 #include "../core/blend.h"
 #include "../core/vec3.h"
 #include <cstdint>
@@ -63,6 +73,7 @@ struct Params {
     float backDist = 0.25f, backMs = 80.f;
     float outDist = 0.40f, outMs = 60.f;
     float neverLeftMs = 700.f, timeoutMs = 4000.f;
+    bool leftStays = true;       // 2026-12-23: a throw / L2 move takes only the right Blade out of its hand
 };
 
 struct HandState {
@@ -73,11 +84,15 @@ struct HandState {
 
 struct State {
     HandState hand[2];
-    bool follow = false;         // the Blades are out of the hands (or on their way back)
+    bool follow = false;         // the Blades are out of the hands (or on their way back) - whose: Out()
+    bool both = false;           // ... both hands' (a rule 2 spin, or leftStays off); a throw / L2 move: the right one's
     bool thrown = false;         // ... because of a throw / L2 move (the fists open)
     bool sawOut = false;
     double rawEnd = 0, backSince = 0, outSince = 0, lastMs = 0;
 };
+
+// this hand's Blade (0 left, 1 right) is out of it now (2026-12-23: the left one stays held in a throw)
+inline bool Out(const State& s, int hand) { return s.follow && (hand == 1 || s.both); }
 
 inline float Smooth01(float t) {
     t = t < 0.f ? 0.f : t > 1.f ? 1.f : t;
@@ -94,9 +109,10 @@ inline Mat4 BlendRT(const Mat4& a, const Mat4& b, float w) { return BlendPose(a,
 inline Mat4 Blend(const Mat4& a, const Mat4& b, float w) { return BlendPose(a, b, w); }
 
 // The out / back state machine, once per frame. raw: the move / input takes the Blades out (a throw, an L2 move, a spin);
-// thrownRaw: it is a throw / L2 move; dOut: the farthest GAME Blade point from its game wrist (m), < 0 = unknown.
+// thrownRaw: it is a throw / L2 move; dOut: the farthest GAME Blade point from its game wrist (m), < 0 = unknown - of the
+// hands whose Blade the move takes out; spinRaw: a rule 2 spin (both Blades go out).
 // Returns an event for the log: 0 none, 1 out, 2 back (returned), 3 back (never left), 4 back (timeout).
-inline int Step(State& s, bool raw, bool thrownRaw, float dOut, double nowMs, const Params& p) {
+inline int Step(State& s, bool raw, bool thrownRaw, float dOut, double nowMs, const Params& p, bool spinRaw = false) {
     int ev = 0;
     const double dt = s.lastMs > 0 && nowMs > s.lastMs ? nowMs - s.lastMs : 0.0;
     s.lastMs = nowMs;
@@ -108,6 +124,7 @@ inline int Step(State& s, bool raw, bool thrownRaw, float dOut, double nowMs, co
             ev = 1;
         }
         s.thrown = s.thrown || thrownRaw;
+        s.both = s.both || spinRaw || !p.leftStays;
         s.rawEnd = 0;
         s.backSince = 0;
     }
@@ -132,12 +149,14 @@ inline int Step(State& s, bool raw, bool thrownRaw, float dOut, double nowMs, co
             if (ev >= 2) {
                 s.follow = false;
                 s.thrown = false;
+                s.both = false;
             }
         }
     }
     const float step = p.blendMs > 1.f ? (float)(dt / p.blendMs) : 1.f;
-    for (HandState& h : s.hand) {
-        const float target = s.follow ? 1.f : 0.f;
+    for (int i = 0; i < 2; ++i) {
+        HandState& h = s.hand[i];
+        const float target = Out(s, i) ? 1.f : 0.f;
         h.followW += target > h.followW ? fminf(step, target - h.followW) : -fminf(step, h.followW - target);
     }
     return ev;

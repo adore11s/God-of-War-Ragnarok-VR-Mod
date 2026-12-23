@@ -1478,6 +1478,7 @@ SRWLOCK g_chainPinLock = SRWLOCK_INIT;
 bool g_bOk[2] = {false, false};
 blades::State g_bs;
 std::atomic<bool> g_bFollowing{false}, g_bThrown{false};
+std::atomic<bool> g_bLeftOut{false};  // GoWR 2026-12-23: the LEFT Blade is out too (bladerules.h Out - a rule 2 spin)
 // gowrvr.ini blades_rule: 3 (default, GoWR owner 2026-11-29 "start over the whole code for blades ... like the spear") the
 // learned grips (bladerules.h rule 3), only throws / L2 moves take the Blades out, the Y spin is the right arm's animation;
 // 2 the 2026-11-28 rules (the bind grip, spins followed from the drawn hands); 1 GoW 2018's learned grips
@@ -1550,6 +1551,8 @@ const blades::Params& BladeParams() {
         q.followZero = config::GetFloat("blades_follow_zero", q.followZero);
         q.blendMs = config::GetFloat("blades_blend_ms", q.blendMs);
         q.spinReach = config::GetFloat("blades_spin_reach", q.spinReach);  // v3: a spin's whirl round the hand (m)
+        // GoWR owner 2026-12-23 ("the left blade stays in hand and right hand still goes out of my hand"): 0 = both, as before
+        q.leftStays = config::GetFloat("blades_throw_left_stays", 1.f) > 0.5f;
         return q;
     }();
     return p;
@@ -1650,14 +1653,14 @@ bool BladeObjDrawn(uint8_t* obj, int side, double maxAgeMs, BladeObj* out, bool*
 // chains hang on a skeleton 0x780 below the player's, e.g. the equipment menu's Kratos). Its distance kept the out / back
 // rule (bladerules.h Step: back = under backDist for backMs) from ever seeing the Blades back, so only the 4 s timeout
 // ended the follow. A record farther than blades_throw_max_m (40 m - the owner's throws went 2 .. 13 m) is not a throw and
-// not counted
-float BladeObjGameOut() {
+// not counted. fromSide 1 (2026-12-23): the right hand's Blade only - the one a throw takes out
+float BladeObjGameOut(int fromSide) {
     static const float maxOut = fmaxf(config::GetFloat("blades_throw_max_m", 40.f), 5.f);
     const double now = QpcMs();
     float d = -1.f, farOut = -1.f;
     AcquireSRWLockShared(&g_bObjLock);
     for (const BladeObj& b : g_bObj)
-        if (b.obj && !b.atRest && b.side >= 0 && now - b.atMs < 100.0) {
+        if (b.obj && !b.atRest && b.side >= fromSide && now - b.atMs < 100.0) {
             if (b.gameOut > maxOut) { farOut = fmaxf(farOut, b.gameOut); continue; }
             d = fmaxf(d, b.gameOut);
         }
@@ -1951,20 +1954,22 @@ void AttachBlades2(float* m, const HeroPub& pub, const Mat4* base, const Mat4& r
     const Rig& r = g_rig;
     const blades::Params& P = BladeParams();
     const double now = QpcMs();
+    const bool rule3 = BladesRule() >= 3, spinRaw = !rule3 && CombatBladesSpin();
     float dOut = -1.f;
-    for (int s = 0; s < 2; ++s) {
+    // (GoWR owner 2026-12-23: a throw takes only the right Blade out of the hand - the left one, held, does not count)
+    const int fromSide = g_bs.both || spinRaw || !P.leftStays ? 0 : 1;
+    for (int s = fromSide; s < 2; ++s) {
         const int w = r.wrist[s], b = g_bPoint[s];
         if (w > 0 && b > 0) dOut = fmaxf(dOut, Len(Pos(pub.orig[b]) - Pos(pub.orig[w])));
     }
     // GoWR 2026-11-29 (the owner's 02:08 trace: in all 30 throws Kratos' Blade points stayed at his hand, 0.3 m, while the
     // thrown Blade OBJECT flew 8 .. 13 m and back - the out / back state ended "never left" 1.2 s after the throw, often
     // before the Blade was back): the Blade objects' own distance from their game hand attach counts too
-    if (BladeObjFixOn()) dOut = fmaxf(dOut, BladeObjGameOut());
+    if (BladeObjFixOn()) dOut = fmaxf(dOut, BladeObjGameOut(fromSide));
     // out: a throw / L2 move (D-077's BladesFreeRaw, the L2 + R2 hold too) or (rule 2) a spin; the fists open only for a
     // throw. Rule 3: never for a spin - the Y spin is the right arm's own animation (combat_gowr context)
-    const bool rule3 = BladesRule() >= 3;
-    const bool thrownRaw = BladesThrowRaw(), raw = BladesFreeRaw() || (!rule3 && CombatBladesSpin());
-    const int ev = blades::Step(g_bs, raw, thrownRaw, dOut, now, P);
+    const bool thrownRaw = BladesThrowRaw(), raw = BladesFreeRaw() || spinRaw;
+    const int ev = blades::Step(g_bs, raw, thrownRaw, dOut, now, P, spinRaw);
     {   // the Y twirl (bladerules.h TwirlStep): the GAME's right Blade point circling its wrist outside an attack / throw
         static const bool twirlOn = config::GetFloat("blades_twirl_detect", 1.f) > 0.5f;
         const int w = r.wrist[1], b = g_bPoint[1];
@@ -2026,10 +2031,13 @@ void AttachBlades2(float* m, const HeroPub& pub, const Mat4* base, const Mat4& r
                                      "back in the hands (returned)", "back in the hands (never left)", "back in the hands (timeout)"};
         if (logs++ < 200)
             Log("arms: Blades %s (%s, '%s', the game's Blade %.2f m from its hand)", kEv[ev],
-                ev == 1 ? (thrownRaw ? "a throw / L2 move: the fists open" : "a spin") : "v2", FpAnimName(), dOut);
+                ev == 1 ? (!thrownRaw ? "a spin" : g_bs.both ? "a throw / L2 move: the fists open"
+                                                             : "a throw / L2 move: the RIGHT one only - its fist opens, the left Blade "
+                                                               "stays in the hand") : "v2", FpAnimName(), dOut);
     }
     g_bFollowing = g_bs.follow;
     g_bThrown = g_bs.thrown;
+    g_bLeftOut = blades::Out(g_bs, 0);
     const Mat4 rootDInv = AffineInverse(rootD);
     BladeTraceFrame tr;
     tr.flags = (g_bs.follow ? 1u : 0u) | (g_bs.thrown ? 2u : 0u) | (holdW > 0.5f ? 4u : 0u);
@@ -2057,7 +2065,8 @@ void AttachBlades2(float* m, const HeroPub& pub, const Mat4* base, const Mat4& r
         in.attachBind = rule3 ? blades::GripRel(g_bGrip3[s], g_bAttachBind[s]) : g_bAttachBind[s];
         in.gameAttach = Mul(pub.orig[a], root);
         in.gameBlade = Mul(pub.orig[b], root);
-        in.learnChain = holdW < 0.5f;  // (no held attack: the chain learns its in-hand place)
+        // (no held attack: the chain learns its in-hand place; 2026-12-23: nor while the other hand's Blade is thrown)
+        in.learnChain = holdW < 0.5f && !g_bs.follow;
         in.spin = !rule3 && g_bs.follow && !g_bs.thrown;
         for (int k = 0; k < blades::kChain; ++k) {
             const int j = g_bChain[s][k];
@@ -2156,6 +2165,7 @@ void AttachApply(const float* mIn, float* m, const HeroPub& pub, const Mat4* bas
         g_bs = blades::State{};
         g_bFollowing = false;
         g_bThrown = false;
+        g_bLeftOut = false;
     }
     if (g_bTwirl.load()) {  // (the Y twirl only with the Blades out)
         g_bTwirl = false;
@@ -3434,6 +3444,17 @@ constexpr int kBowJoints = 77;
 std::atomic<uint8_t*> g_bowObj{nullptr};
 std::atomic<ULONGLONG> g_bowInHandAt{0};  // the last hero copy that had the bow in Atreus' hand (the game's, or the VR bow)
 std::atomic<ULONGLONG> g_bowGameInHandAt{0};  // ... the GAME's bow in his left hand (GoWR 2026-11-29)
+std::atomic<uint32_t> g_bowPutAways{0};       // GoWR 2026-12-23: his put-aways over the shoulder (bowrules.h WhereStep)
+// his bow's aim / charge / shot plays (his primary animation - input/vrmap_gowr ArcheryTick's test) / a block does (the game
+// takes the bow into his hand for it)
+bool AtreusAimPlays() {
+    const char* a = FpAnimName();
+    return a && (_strnicmp(a, "BowAim", 6) == 0 || _strnicmp(a, "BowCharge", 9) == 0);
+}
+bool AtreusBlockPlays() {
+    const char* a = FpAnimName();
+    return a && (_strnicmp(a, "navCombatBlock", 14) == 0 || _strnicmp(a, "CombatBlock", 11) == 0 || _strnicmp(a, "defBlock", 8) == 0);
+}
 void BowWatch(int64_t* inst, uint8_t* hero) {
     uint8_t* sk = (uint8_t*)inst[2];
     uint8_t* obj = (uint8_t*)inst[0];
@@ -5888,8 +5909,8 @@ void __fastcall hk_ChainUpdate(uint8_t* self) {
             if (!bladesNow) {
                 kind = 2;
                 restJ = bj > 0 ? bj : g_bStatic[handSide];
-            } else if (!g_bFollowing.load() && !BladesThrownOut() && !BladesFreeRaw() && !CombatBladesSpin() &&
-                       !(handSide == 1 && BladesTwirlNow())) {
+            } else if ((BladeStaysHeld(handSide) || (!g_bFollowing.load() && !BladesThrownOut() && !BladesFreeRaw())) &&
+                       !CombatBladesSpin() && !(handSide == 1 && BladesTwirlNow())) {  // (2026-12-23: the left one's rope in a throw)
                 kind = 1;
             }
         }
@@ -6922,16 +6943,19 @@ void HeroCopyBody(int64_t* inst, const DrawPlan& plan) {
             // 9701294b6651e6b1) carries it in the bind pose; bow_hand 0 = the left hand with the learned grip)
             static const int bowHand = config::GetFloat("bow_hand", 1.f) > 0.5f ? 1 : 0;
             static uint8_t* holsterSkel = nullptr;
-            static int holsterR = -1;
+            static int holsterR = -1, bowBackJ = -1;  // (bowBackJ: the joint his bow hangs on while on his back)
             if (holsterSkel != r.skel) {
                 holsterSkel = r.skel;
                 holsterR = -1;
+                bowBackJ = -1;
                 int aj = -1, qj = -1, wj = -1, rj = -1;
                 static const uint64_t kHashArrowWeapon = atreusshield::NameHash("JOArrowWeapon1");
                 static const uint64_t kHashArrowHolsterR = atreusshield::NameHash("JOArrowHolster1_JORightWrist1_0");
                 const uint64_t* hh = *(const uint64_t**)(r.skel + 0x70);
                 for (int j = 1; hh && j < r.count; ++j) {
                     if (hh[j] == 0x9701294b6651e6b1ull) holsterR = j;
+                    // (1254, where every log has it on his back; JOBowHolster1_JOBack3_0, 1255, the same place in the rig)
+                    if (hh[j] == 0xb77939bd59cdc122ull || (bowBackJ < 0 && hh[j] == 0xed9ae469f2f5e514ull)) bowBackJ = j;
                     if (hh[j] == kHashArrowHolsterL) aj = j;
                     if (hh[j] == kHashQuiverHolster) qj = j;
                     if (hh[j] == kHashArrowWeapon) wj = j;
@@ -6942,7 +6966,7 @@ void HeroCopyBody(int64_t* inst, const DrawPlan& plan) {
                 g_arrowWeaponJ = wj;
                 g_arrowHandRJ = rj;
                 Log("fp: Atreus' holsters on this rig - right-hand bow %d, left-hand arrow %d, quiver %d, arrow weapon point %d, "
-                    "right-hand arrow %d", holsterR, aj, qj, wj, rj);
+                    "right-hand arrow %d, bow on his back %d", holsterR, aj, qj, wj, rj, bowBackJ);
             }
             // GoWR owner 2026-11-29 ("when getting the arrow from left shoulder it just wouldnt show up in my hand ... make it
             // so that the mod allows it to draw the bow and arrow even if they arent on the game logic yet"): the bow was
@@ -6950,14 +6974,45 @@ void HeroCopyBody(int64_t* inst, const DrawPlan& plan) {
             // the bow on his back stayed in the quiver. Now the VR bow (AtreusVrBowOut: the right-shoulder draw, an arrow or
             // the string taken) is drawn in the VR hand from his back as well - the game's own draw follows, unseen. Not
             // while the game's animation holds his bow hand (a carry / climb / sync move: the bow as the game has it)
-            const bool vrOut = AtreusVrBowOut() && !ContextHandAuthored(bowHand == 1 ? 1 : 0);
+            const bool handAuthored = ContextHandAuthored(bowHand == 1 ? 1 : 0);
+            const bool vrOut = AtreusVrBowOut() && !handAuthored;
             bool drawIt = false;
+            // GoWR owner 2026-12-23 ("uneqpping atreus bow isnt instant ... then the bow still appears in my hand and
+            // jitters (appears and disappears switchingly very fast)"): fp/bowrules.h WhereStep - the joint it hangs on says
+            // whether it is in his hand (it was also the bow's distance from his left wrist, which on his back comes under the
+            // limit as he walks, read from a cache the mod's own drawing refills: a flip every frame), and his put-away shows
+            // at once and stays until he takes the bow out or uses it
+            static bowrules::WhereState whereSt;
+            static uint8_t* whereHero = nullptr;
+            if (whereHero != (uint8_t*)inst[0]) {  // (a new Atreus: a load, a change of character)
+                whereHero = (uint8_t*)inst[0];
+                whereSt = bowrules::WhereState{};
+                whereSt.seen = g_bowPutAways.load(std::memory_order_relaxed);
+            }
+            int where = bowrules::kBowOnBack;
             if (wl > 0 && wl < n) {
                 const Mat4 Jgw = Mul(pub.orig[wl], root), Jdw = Mul(Load(m + (size_t)wl * 16), rootD);
-                inLeft = HandOfJoint(bj) == 0 || Len(Pos(G) - Pos(Jgw)) < 0.30f;
-                drawIt = inLeft || vrOut;
+                bowrules::WhereIn wi;
+                wi.jointHand = HandOfJoint(bj);
+                wi.weaponPoint = bj == g_bowWeaponPtJ.load(std::memory_order_relaxed);
+                wi.jointToWrist = Len(Pos(Jg) - Pos(Jgw));
+                wi.vrOut = vrOut;
+                wi.putAways = g_bowPutAways.load(std::memory_order_relaxed);
+                wi.use = CombatBusy() || AtreusAimPlays();
+                wi.authored = handAuthored || CombatArmsFromAnimation() || SceneAnimating() || InCinematic() || FpMode() != 1 ||
+                              !CombatMotionControls();
+                where = bowrules::WhereStep(whereSt, wi);
+                inLeft = whereSt.gameHand;
+                drawIt = bowrules::BowInVrHand(where);
+                if (where == bowrules::kBowOnBack && wi.jointHand < 0 && !wi.weaponPoint) bowBackJ = bj;
                 const int wr = r.wrist[1];
-                if (!inLeft && vrOut && bowHand == 0) {
+                if (where == bowrules::kBowPutAway) {
+                    // (put away, the game's own still in a hand: on his back as drawn, where the game hangs it there - the
+                    // bow's root on that joint, tools/re/atreusbowviz_gowr's picture)
+                    const bool ok = bowBackJ > 0 && bowBackJ < n;
+                    const Mat4 back = ok ? Unscaled(Mul(Load(m + (size_t)bowBackJ * 16), rootD)) : Identity();
+                    g_bowGripUse = {copyEpoch, ok && Finite(back) ? 1.f : 0.f, bj, back};
+                } else if (!inLeft && vrOut && bowHand == 0) {
                     // (bow_hand 0 with the game's bow still on his back: on the drawn LEFT wrist the way the right-hand
                     // holster carries it, mirrored - there is no learned grip to place it with yet)
                     const Mat4 fixed = Mul(bowrules::MirrorWrist(bowrules::BowHoldR(bowrules::Params{}.flipDeg)), Unscaled(Jdw));
@@ -6992,14 +7047,15 @@ void HeroCopyBody(int64_t* inst, const DrawPlan& plan) {
             }
             {   // (when the VR bow is drawn from his back: logged on every change)
                 static int lastWhere = -1, logs = 0;
-                const int where = !drawIt ? 0 : inLeft ? 1 : 2;
-                if (where != lastWhere && logs++ < 100)
-                    Log("fp: Atreus' bow - %s", where == 0 ? "as the game has it (on his back)" : where == 1
-                        ? "in the VR hand (the game has it in his hand)" : "in the VR hand, drawn by the mod from his back (the "
-                        "game's bow is not drawn yet)");
+                if (where != lastWhere && logs++ < 200)
+                    Log("fp: Atreus' bow - %s (the game's on joint %d)", where == bowrules::kBowOnBack ? "as the game has it (on his back)"
+                        : where == bowrules::kBowGameHand ? "in the VR hand (the game has it in his hand)" : where == bowrules::kBowVrFromBack
+                        ? "in the VR hand, drawn by the mod from his back (the game's bow is not drawn yet)"
+                        : "on his back: put away by the player (the game still has it in a hand)", bj);
                 lastWhere = where;
             }
-            if (drawIt) g_bowInHandAt = GetTickCount64();
+            // (GoWR 2026-12-23: not in the VR hand -> at once no fist round it, no weight, no swing with it)
+            g_bowInHandAt = drawIt ? GetTickCount64() : 0;
             if (inLeft) g_bowGameInHandAt = GetTickCount64();
             g_bowCarrierJ = inLeft ? bj : -1;  // GoWR 2026-11-29: the joint the game's bow hangs on (BowCarrierAnswer)
             const Mat4 D = BowGripPlace(Mul(Mul(G, AffineInverse(Jg)), Jd), copyEpoch, bj);
@@ -8918,10 +8974,10 @@ struct BowWeapon {
     uint8_t* weapons = nullptr;
     int id = -1, count = 0, drawnCount = 0;
     bool drawn = false;
+    bool between = false;  // (in the game's animated switch right now: weapons +0x318, count +0x398 - FUN_14098a6e0's 2)
     char name[32] = {};
     char list[640] = {};
     char why[64] = {};
-    int drawnIds[16] = {};
 };
 // GoWR owner 2026-11-29 ("you grab the bow from right shoulder (make sure it works, last time it didnt)"): the owner's 00:50
 // log - "fp: Atreus' weapons (7, 1 drawn):  (18),  (19),  (22),  (20),  (23),  (24),  (17) - his bow: NONE by name": the
@@ -8930,12 +8986,15 @@ struct BowWeapon {
 // "AtreusBow" (e1fddfcf2e50e325), its weapon kind "kWeaponAtreusBow" (2077a6aa64e116fc); the quiver / arrow / strap are
 // "AtreusQuiver", "AtreusArrow", "AtruesBowStrap" (sic). Now the bow is found by, best first: the weapon entry pointing at
 // the bow OBJECT itself (Bow00, BowWatch - an entry's first 0x200 bytes), its definition holding one of the bow's name
-// hashes (first 0x400 bytes), the weapon the game has drawn whenever the bow hangs in his hand and never otherwise (learned
-// here, 4 sightings), else the old name test. Every list logged once with what was found where
+// hashes (first 0x400 bytes), else the old name test. Every list logged once with what was found where.
+// GoWR 2026-12-23: by its ID first - kWeaponAtreusBow = 17 (r_perm's list of weapon kinds: its hash is number 17; Atreus' own
+// mode table in r_atreus00: "Bow" draws 17, "Bare" draws 24 = kWeaponAtreusBare). The rule that LEARNED it here (the weapon
+// drawn whenever the bow is in his hand and never otherwise) is gone: the VR bow counted as "in his hand" while the game had
+// his bare hands drawn, so it took 24 for the bow in every session (once 23, the grapple hook) - put-aways were answered "put
+// away already" and draws asked the game for his bare hands
+constexpr int kWeaponAtreusBow = 17;
 constexpr uint64_t kHashAtreusBowName = 0xe1fddfcf2e50e325ull;    // H("AtreusBow")
 constexpr uint64_t kHashWeaponAtreusBow = 0x2077a6aa64e116fcull;  // H("kWeaponAtreusBow")
-std::atomic<int> g_bowLearnedId{-1};
-int g_bowSeenIn[64] = {}, g_bowSeenOut[64] = {};  // (game thread: AtreusBowWeaponTick)
 // the offset of an 8-byte value v in [p, p + n) (8-aligned), -1 none - pages checked readable first
 int FindQwordSeh(const uint8_t* p, size_t n, uint64_t v) {
     __try {
@@ -8972,7 +9031,6 @@ bool BowWeaponSeh(uint8_t* hero, BowWeapon* bw) {
         bw->count = n;
         bw->drawnCount = nd;
         uint8_t* const bowObj = g_bowObj.load();
-        const int learned = g_bowLearnedId.load();
         int best = 0;
         size_t at = 0;
         for (int i = 0; i < n; ++i) {
@@ -8986,28 +9044,32 @@ bool BowWeaponSeh(uint8_t* hero, BowWeapon* bw) {
             const int objAt = bowObj ? FindQwordSeh(e, 0x200, (uint64_t)bowObj) : -1;
             int hashAt = d ? FindQwordSeh(d, 0x400, kHashAtreusBowName) : -1;
             if (hashAt < 0 && d) hashAt = FindQwordSeh(d, 0x400, kHashWeaponAtreusBow);
-            if (at + 72 < sizeof(bw->list)) {
+            if (at + 128 < sizeof(bw->list)) {  // (one weapon's text is at most 113 characters: sprintf_s ends the game past the end)
                 at += (size_t)sprintf_s(bw->list + at, sizeof(bw->list) - at, "%s'%s' (%d", i ? ", " : "", s, id);
                 if (objAt >= 0) at += (size_t)sprintf_s(bw->list + at, sizeof(bw->list) - at, ", the bow object at +0x%x", objAt);
                 if (hashAt >= 0) at += (size_t)sprintf_s(bw->list + at, sizeof(bw->list) - at, ", a bow name hash at +0x%x", hashAt);
                 at += (size_t)sprintf_s(bw->list + at, sizeof(bw->list) - at, ")");
             }
-            const int sc = id < 0 ? 0 : objAt >= 0 ? 6 : hashAt >= 0 ? 5 : id == learned ? 4 : d ? BowNameScore(s) : 0;
+            const int sc = id < 0 ? 0 : id == kWeaponAtreusBow ? 7 : objAt >= 0 ? 6 : hashAt >= 0 ? 5 : d ? BowNameScore(s) : 0;
             if (sc > best) {
                 best = sc;
                 bw->id = id;
                 if (s[0] && strcmp(s, "?")) memcpy(bw->name, s, sizeof(bw->name));
                 else sprintf_s(bw->name, "id %d", id);
-                strcpy_s(bw->why, sc == 6 ? "its entry points at the bow object" : sc == 5 ? "its definition holds the bow's name hash"
-                                  : sc == 4 ? "drawn whenever the bow is in his hand" : "by name");
+                strcpy_s(bw->why, sc == 7 ? "kWeaponAtreusBow" : sc == 6 ? "its entry points at the bow object"
+                                  : sc == 5 ? "its definition holds the bow's name hash" : "by name");
             }
         }
         for (int i = 0; i < nd; ++i) {
             uint8_t* e = *(uint8_t**)(wm + 0x210 + (size_t)i * 0x10);
             uint8_t* d = e && PtrReadable(e + 8, 8) ? *(uint8_t**)(e + 8) : nullptr;
-            const int id = d && PtrReadable(d, 0x30) ? *(int*)(d + 0x1c) : -1;
-            bw->drawnIds[i] = id;
-            if (bw->id >= 0 && d && (id == bw->id || *(int*)(d + 0x2c) == bw->id)) bw->drawn = true;
+            if (bw->id >= 0 && d && PtrReadable(d, 0x30) && (*(int*)(d + 0x1c) == bw->id || *(int*)(d + 0x2c) == bw->id)) bw->drawn = true;
+        }
+        const int nb = *(int*)(wm + 0x398);
+        for (int i = 0; i < nb && i < 16; ++i) {
+            uint8_t* e = *(uint8_t**)(wm + 0x318 + (size_t)i * 8);
+            uint8_t* d = e && PtrReadable(e + 8, 8) ? *(uint8_t**)(e + 8) : nullptr;
+            if (bw->id >= 0 && d && PtrReadable(d, 0x30) && (*(int*)(d + 0x1c) == bw->id || *(int*)(d + 0x2c) == bw->id)) bw->between = true;
         }
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
@@ -9110,7 +9172,9 @@ uint8_t* CreatureOfSeh(uint8_t* hero) {  // the game object's creature (+0x198, 
         return cr && *(int*)(cr + 0x14) == 2 ? cr : nullptr;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return nullptr; }
 }
-int SetWeaponModeSeh(uint8_t* creature, uint64_t key, DWORD* code) {
+// (instant 1: each weapon of the mode is swapped on the spot - FUN_140988f80 gives FUN_1409883e0 style 1, which calls
+// FUN_14098ddc0 / FUN_14098d2d0 directly; 0: with the character's sheathe / draw animation)
+int SetWeaponModeSeh(uint8_t* creature, uint64_t key, DWORD* code, uint8_t instant = 0) {
     __try {
         alignas(16) uint8_t reason[0xa0] = {};
         static const char kText[] = "SCR_SetWeaponMode";  // (the node's own label text, FUN_140e5c730)
@@ -9118,7 +9182,7 @@ int SetWeaponModeSeh(uint8_t* creature, uint64_t key, DWORD* code) {
         *(uint8_t**)(reason + 8) = reason + 0x10;
         memcpy(reason + 0x10, kText, sizeof(kText));
         *(uint32_t*)(reason + 0x90) = *(const uint32_t*)GameVa(kScrSetWeaponModeReasonVa);
-        ((PFN_SetWeaponMode)GameVa(kSetWeaponModeVa))(creature, reason, key, 0, 0, 0, nullptr);
+        ((PFN_SetWeaponMode)GameVa(kSetWeaponModeVa))(creature, reason, key, instant, 0, 0, nullptr);
         return 1;
     } __except (*code = GetExceptionCode(), EXCEPTION_EXECUTE_HANDLER) { return -1; }
 }
@@ -9531,11 +9595,16 @@ std::atomic<bool> g_vrBowOut{false};
 std::atomic<uint8_t*> g_vrBowHero{nullptr};  // (the player object it was taken out for: a new one - a load, Kratos - is out)
 void AtreusVrBow(bool out, const char* why) {
     if (out) g_vrBowHero = FpHeroObject();
-    if (g_vrBowOut.exchange(out) != out) {
+    const bool was = g_vrBowOut.exchange(out);
+    if (!out) {  // (GoWR 2026-12-23: put away - on his back from the next hero copy on, the game's own in his hand or not)
+        g_bowInHandAt = 0;
+        ++g_bowPutAways;
+    }
+    if (was != out) {
         static int logs = 0;
         if (logs++ < 200)
             Log("fp: Atreus' VR bow %s (%s) - %s", out ? "OUT" : "put away", why ? why : "",
-                out ? "drawn in the VR hand whether or not the game has drawn its bow yet" : "the game's bow as the game has it");
+                out ? "drawn in the VR hand whether or not the game has drawn its bow yet" : "on his back at once");
     }
 }
 bool AtreusVrBowOut() {
@@ -9623,6 +9692,15 @@ void KratosWeaponModeTick(uint8_t* hero) {
     }
 }
 // GoWR 2026-11-28 late: the game's own draw / put away of Atreus' bow (SCR_UseWeapon / SCR_StowWeapon - above)
+// GoWR owner 2026-12-23 ("uneqpping atreus bow isnt instant, unlike uneqpping kratos axe or blades. Can you make it better?"):
+// the axe / Blades go by the game's weapon MODE (KratosWeaponMode); his bow went by SCR_UseWeapon / SCR_StowWeapon on a weapon
+// that was not the bow (kWeaponAtreusBow above): of his put-aways 56 were answered "put away already - nothing to do" and 41
+// stowed his bare hands; the bow left his hand when the game felt like it (0.3 .. 7 s). Now his own modes, as Kratos':
+// "Bare" draws his bare hands, which puts the bow away (they share the hands: FUN_1409883e0 puts away whatever else is drawn
+// in the new weapon's slots), "Bow" the other way round (r_atreus00's mode table). gowrvr.ini bow_toggle_instant 1 (default):
+// swapped on the spot, no sheathe animation to wait for; 0 = with it. Not while an attack / a hit / an aim / a block plays
+// (waited for: the bow is drawn on his back meanwhile, bowrules.h WhereStep). Looked at again 200 ms later - if the game's
+// list still says otherwise, SCR_UseWeapon / SCR_StowWeapon on the bow's own id
 void AtreusBowRequest(bool draw) {
     g_bowReqResult = 0;
     g_bowReqAt = GetTickCount64();
@@ -9631,46 +9709,36 @@ void AtreusBowRequest(bool draw) {
 int AtreusBowRequestResult() { return g_bowReqResult.load(); }
 int AtreusBowGameDrawn() { return g_bowGameDrawn.load(); }
 void AtreusBowWeaponTick(uint8_t* hero) {
-    const int req = g_bowReq.exchange(0);
+    const int req = g_bowReq.load();
     const ULONGLONG now = GetTickCount64();
-    static ULONGLONG lookAt = 0;
-    if (!req && now - lookAt < 500) return;  // (the game's state twice a second for the log, at once for a request)
+    static ULONGLONG lookAt = 0, calledAt = 0, checkAt = 0;  // (checkAt: the last switch is looked at again)
+    static bool checkDraw = false;
+    const bool check = checkAt && now >= checkAt;
+    if (!req && !check && now - lookAt < 500) return;  // (the game's state twice a second for the log, at once for a request)
     lookAt = now;
+    auto answer = [&](int r) {  // (the request done with; a newer one the pad thread asked meanwhile stays)
+        int was = req;
+        if (req && g_bowReq.compare_exchange_strong(was, 0)) g_bowReqResult = r;
+    };
     if (PlayerIsKratos() || !hero) {
         g_bowGameDrawn = -1;
-        if (req) g_bowReqResult = -1;
+        checkAt = 0;
+        answer(-1);
         return;
     }
     BowWeapon bw;
     const bool ok = BowWeaponSeh(hero, &bw);
     g_bowGameDrawn = ok && bw.id >= 0 ? (bw.drawn ? 1 : 0) : -1;
-    // GoWR 2026-11-29: learned - the weapon the game has drawn whenever the bow hangs in his hand, and never otherwise
-    if (ok) {
-        const bool inHand = AtreusBowInHand();
-        for (int i = 0; i < bw.drawnCount && i < 16; ++i) {
-            const int id = bw.drawnIds[i];
-            if (id >= 0 && id < 64) ++(inHand ? g_bowSeenIn : g_bowSeenOut)[id];
-        }
-        if (g_bowLearnedId.load() < 0) {
-            int bestId = -1, bestN = 3;
-            for (int id = 0; id < 64; ++id)
-                if (g_bowSeenIn[id] > bestN && g_bowSeenOut[id] == 0) { bestN = g_bowSeenIn[id]; bestId = id; }
-            if (bestId >= 0) {
-                g_bowLearnedId = bestId;
-                Log("fp: Atreus' bow learned - his weapon id %d is drawn whenever the bow is in his hand (%d sightings) and "
-                    "never otherwise", bestId, bestN);
-            }
-        }
-    }
-    {   // every new weapon list once (the next log names Atreus' weapons and which one is his bow)
+    uint8_t* const cr = CreatureOfSeh(hero);
+    {   // every new weapon list once (the next log names Atreus' weapons and which one is his bow), his weapon modes once
         static char lastList[640] = {};
         static int logs = 0;
         if (ok && strcmp(lastList, bw.list) != 0 && logs++ < 12) {
             memcpy(lastList, bw.list, sizeof(lastList));
-            char who[96];
-            sprintf_s(who, "%s - %s", bw.name, bw.why);
+            char who[112];
+            _snprintf_s(who, sizeof(who), _TRUNCATE, "%s - %s", bw.name, bw.why);
             Log("fp: Atreus' weapons (%d, %d drawn): %s - his bow: %s", bw.count, bw.drawnCount, bw.list,
-                bw.id >= 0 ? who : "NOT FOUND yet (the shoulder draw falls back to a short L2 / the pad)");
+                bw.id >= 0 ? who : "NOT FOUND (the shoulder draw falls back to a short L2 / the pad)");
         }
         static int lastDrawn = -2;
         if (g_bowGameDrawn.load() != lastDrawn && logs < 60) {
@@ -9678,52 +9746,94 @@ void AtreusBowWeaponTick(uint8_t* hero) {
             lastDrawn = g_bowGameDrawn.load();
             if (lastDrawn >= 0) Log("fp: Atreus' bow '%s' is %s (the game's weapons)", bw.name, lastDrawn ? "DRAWN" : "put away");
         }
+        static uint8_t* told = nullptr;
+        if (cr && cr != told) {
+            told = cr;
+            char t[1024];
+            bool found = false;
+            Log("fp: Atreus' weapon modes (the game's mode table): %s", ModeTableSeh(cr, 0, &found, t, sizeof(t)) ? t : "not readable");
+        }
+    }
+    static bool dead = false;  // (an exception once: never again this session - the pad from then on)
+    static const bool fnOn = config::GetFloat("bow_toggle_function", 1.f) > 0.5f;
+    static const bool instant = config::GetFloat("bow_toggle_instant", 1.f) > 0.5f;
+    static const unsigned style = (unsigned)config::GetFloat("bow_draw_style", 2.f);
+    const bool can = !dead && fnOn && ok && bw.id >= 0 && GameScratchThread() && GameVa(kWeaponUseVa) && GameVa(kWeaponStowVa) &&
+                     GameVa(kScrWeaponReasonVa);
+    const bool busy = CombatBusy() || CombatHeroCaught() || AtreusAimPlays() || AtreusBlockPlays();
+    auto raised = [&](const char* what, DWORD code) {
+        dead = true;
+        Log("fp: Atreus' bow - the game's %s raised exception 0x%08lx - off for this session, the pad instead", what, code);
+    };
+    if (check) {
+        checkAt = 0;
+        static int logs = 0;
+        if (ok && bw.id >= 0 && bw.drawn == checkDraw) {
+            if (logs++ < 100)
+                Log("fp: Atreus' bow - %s, looked at %llu ms after the switch (the game's weapons)", checkDraw ? "drawn" : "put away",
+                    (unsigned long long)(now - calledAt));
+        } else if (can && !busy && !req) {
+            DWORD code = 0;
+            const int r = BowWeaponCallSeh(bw.weapons, bw.id, checkDraw, style, &code);
+            if (r < 0) raised(checkDraw ? "SCR_UseWeapon" : "SCR_StowWeapon", code);
+            else if (logs++ < 100)
+                Log("fp: Atreus' bow - still %s %llu ms after the switch -> the game's %s on '%s' (style %u)", checkDraw ? "put away" : "drawn",
+                    (unsigned long long)(now - calledAt), checkDraw ? "SCR_UseWeapon" : "SCR_StowWeapon", bw.name, style);
+        }
     }
     if (!req) return;
     const bool draw = req == 1;
     const ULONGLONG age = now - g_bowReqAt.load();
-    if (age > 300) {
-        g_bowReqResult = -1;
-        Log("fp: Atreus' bow - the %s request came %llu ms late to the game thread - the pad instead", draw ? "draw" : "put-away",
-            (unsigned long long)age);
-        return;
-    }
-    if (!ok || bw.id < 0) {
-        g_bowReqResult = -1;
-        Log("fp: Atreus' bow - %s: %s - the pad instead", draw ? "draw" : "put away",
-            !ok ? "his weapons are not readable" : "his bow is not found among his weapons yet (no entry points at the bow "
-            "object, no bow name hash, not learned)");
-        return;
-    }
-    if (bw.drawn == draw) {
-        g_bowReqResult = 1;
+    if (ok && bw.id >= 0 && bw.drawn == draw && !bw.between) {
+        answer(1);
         Log("fp: Atreus' bow '%s' is %s already (the game's weapons) - nothing to do", bw.name, draw ? "drawn" : "put away");
         return;
     }
-    static bool dead = false;  // (an exception once: never again this session - the pad from then on)
-    static const bool fnOn = config::GetFloat("bow_toggle_function", 1.f) > 0.5f;
-    if (dead || !fnOn || !GameScratchThread() || !GameVa(kWeaponUseVa) || !GameVa(kWeaponStowVa) || !GameVa(kScrWeaponReasonVa)) {
-        g_bowReqResult = -1;
-        Log("fp: Atreus' bow - the game's weapon functions are not called (%s) - the pad instead",
-            dead ? "they raised an exception before" : !fnOn ? "bow_toggle_function 0" : "no game thread / addresses here");
+    if (!can) {
+        answer(-1);
+        Log("fp: Atreus' bow - %s: %s - the pad instead", draw ? "draw" : "put away",
+            !ok ? "his weapons are not readable" : bw.id < 0 ? "his bow is not found among his weapons"
+            : dead ? "the game's functions raised an exception before" : !fnOn ? "bow_toggle_function 0" : "no game thread / addresses here");
         return;
     }
-    static const unsigned style = (unsigned)config::GetFloat("bow_draw_style", 2.f);
+    if (busy) {  // (an attack, a hit, an aim, a block: its end first - then the game itself has the bow out or leaves it)
+        if (age > (draw ? 1600ull : 10000ull)) {
+            answer(2);
+            Log("fp: Atreus' bow - %s: he stayed busy for %.1f s - left to the game", draw ? "draw" : "put away", age / 1000.f);
+        }
+        return;
+    }
     DWORD code = 0;
-    const int r = BowWeaponCallSeh(bw.weapons, bw.id, draw, style, &code);
-    g_bowReqResult = r;
-    if (r > 0) {
-        Log("fp: Atreus' bow '%s' (id %d, %s) - the game's %s called (style %u, the script nodes' way)", bw.name, bw.id, bw.why,
-            draw ? "SCR_UseWeapon draw FUN_1409883e0" : "SCR_StowWeapon put-away FUN_140988970", style);
+    int r = 0;
+    char t[1024];
+    bool found = false;
+    if (cr && GameVa(kSetWeaponModeVa) && GameVa(kScrSetWeaponModeReasonVa) &&
+        ModeTableSeh(cr, TagHash(draw ? "Bow" : "Bare"), &found, t, sizeof(t)) && found) {
+        r = SetWeaponModeSeh(cr, TagHash(draw ? "Bow" : "Bare"), &code, instant ? 1 : 0);
+        if (r < 0) raised("weapon-mode switch", code);
+        else Log("fp: Atreus' bow - %s %llu ms after the request: the game's weapon mode '%s'%s", draw ? "drawn" : "put away",
+                 (unsigned long long)age, draw ? "Bow" : "Bare", instant ? ", on the spot" : " (with its animation)");
     } else {
-        dead = true;
-        Log("fp: Atreus' bow - the game's %s raised exception 0x%08lx - off for this session, the pad instead",
-            draw ? "draw" : "put-away", code);
+        r = BowWeaponCallSeh(bw.weapons, bw.id, draw, instant ? 1u : style, &code);
+        if (r < 0) raised(draw ? "SCR_UseWeapon" : "SCR_StowWeapon", code);
+        else Log("fp: Atreus' bow - %s %llu ms after the request: the game's %s on '%s' (no such weapon mode)", draw ? "drawn" : "put away",
+                 (unsigned long long)age, draw ? "SCR_UseWeapon" : "SCR_StowWeapon", bw.name);
+    }
+    answer(r > 0 ? 1 : -1);
+    if (r > 0) {
+        calledAt = now;
+        checkAt = now + 200;
+        checkDraw = draw;
     }
 }
 // Blades v2 (bladerules.h): out of the drawn hands (following the game's move) / because of a throw or L2 move
 bool BladesFollowing() { return g_bFollowing.load(std::memory_order_relaxed); }
 bool BladesThrownOut() { return g_bThrown.load(std::memory_order_relaxed); }
+// GoWR owner 2026-12-23: this hand's Blade stays held while the other one is thrown (combat_gowr.h)
+bool BladeStaysHeld(int hand) {
+    return hand == 0 && BladesRule() >= 2 && BladeParams().leftStays && !g_bLeftOut.load(std::memory_order_relaxed) &&
+           !(BladesRule() < 3 && CombatBladesSpin());
+}
 bool BladesTwirlNow() { return g_bTwirl.load(std::memory_order_relaxed); }
 
 void DrawBodyHideTest(bool on) {

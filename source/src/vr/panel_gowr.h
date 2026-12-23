@@ -34,21 +34,20 @@ const uint32_t* PanelCursorPixels();
 bool PanelCapturesTrigger(int hand);
 
 // GoW 2018 D-318 welcome windows (v0.3.0, playbook 11.4: WELCOME / KO-FI SUPPORTER / VR CONTROLS), once per welcome
-// version (gowrvr.ini welcome_seen): render thread, every 3D (stereo) frame: ~3 s into the 3D view (not in a cutscene)
+// version (gowrvr.ini welcome_seen): render thread, every frame the headset shows (GoWR owner 2026-12-23: "should show up even in
+// flat screen like fahrenheit vr mod does it" - the 3D view, flat screens, the last picture shown again; vr/welcomerules.h):
 // the current window, following the head slowly, with pointing / clicks (CONTINUE, START); false = none this frame.
 // head / headFwd: LOCAL space.
 bool WelcomeFrame(const InputSnapshot& in, const float head[3], const float headFwd[3], PanelLayer* out);
-void WelcomeFlatFrame();  // a 2D screen frame: the window hides, the 3 s count starts again
 bool WelcomeActive();     // any thread: a welcome window is up - the controllers drive only it (mandatory)
 // D-331b, any thread: Enter belongs to the welcome window now (one is up, or Enter is still held from closing the last
 // one) - the game must not get it (input/vpad_gowr.cpp: raw input and window messages)
 bool WelcomeTakesEnter();
-// GoWR owner 2026-12-09: the panel's "VR controls - Show again" - FIRST PERSON, ATREUS' BOW, VR CONTROLS shown again once the
-// game's 3D view is back (render thread); pending = asked and not on screen yet
+// GoWR owner 2026-12-09: the panel's "VR controls - Show again" - FIRST PERSON, ATREUS' BOW, VR CONTROLS shown again, at once over
+// the pause screen (any thread)
 void WelcomeReplayControls();
-bool WelcomeReplayPending();
 // GoWR owner 2026-12-09: the panel's PlayStation button - the PLAYSTATION BUTTONS window (the touchpad = all four face buttons
-// held, the PSVR2 Toolkit's haptics / adaptive triggers) once the game's 3D view is back (any thread)
+// held, the PSVR2 Toolkit's haptics / adaptive triggers), at once over the pause screen (any thread)
 void WelcomeShowPlayStation();
 
 }  // namespace gowvr::vr

@@ -33,6 +33,9 @@ void RvSetBase(bool on, const Mat4* base);
 bool RvGameCamera(Mat4* out);
 // playbook 11.5: this frame's "Camera closer (third person)" offset (world, metres, Y 0); false when the camera is not
 // moved (first person, menus, camera_forward 0, the character not ahead). Any thread.
+// The default without a camera_forward line in gowrvr.ini, metres (owner 2026-12-23: his own setting, 25 cm; was the
+// playbook's 2 m) - the one place it is set in the code: the push (rvseam.cpp) and the panel's row both read it here
+constexpr float kCameraForwardDefault = 0.25f;
 bool RvThirdPersonPush(float out[3]);
 // The head camera (eye midpoint, camera->world: looks down -Z, row 2 = back) written into view 0 this frame; false when
 // none was written in the last 250 ms. Any thread.

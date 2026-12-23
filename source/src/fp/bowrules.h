@@ -564,4 +564,60 @@ inline void VisStep(VisSt& s, const Bind& b, const Params& p, const VisIn& in, V
     if (s.onString && !wasOn && o->event == 0) o->event = 1;
 }
 
+// ---- GoWR owner 2026-12-23 ("uneqpping atreus bow isnt instant, unlike uneqpping kratos axe or blades. Can you make it
+// better? Also sometimes when i unequip the bow idk why but then the bow still appears in my hand and jitters (appears and
+// disappears switchingly very fast)"): WHERE the bow is drawn - drawbody_gowr's hero copy and tools/bowtest run WhereStep.
+//
+// The jitter (his 1 Dec logs: "in the VR hand (the game has it in his hand)" and "on his back" in turns every ~22 ms, 19
+// times, his bow on his back all along): "in his hand" was a left-hand joint OR the bow within 0.30 m of his left wrist. On
+// his back it hangs on joint 1254, and his walk / run swings that wrist to 0.295 .. 0.47 m from it (his own clips). Closer
+// than 0.30 m the mod drew the bow in the VR hand - and read the distance from the bow skeleton's root cache, which the
+// game's link reads refill with the bow AS THE MOD DRAWS IT (fp/bowroot.h): the next copy saw it far from the wrist -> on
+// his back -> the cache true again -> in the hand ... a flip every frame. Now the JOINT decides: one of his left hand = in
+// his hand, any other = not. Only his weapon point JOBowWeapon1 (a child of the root, placed by the animation) is judged by
+// distance: that of the JOINT in the copy's own pose, which nothing of the mod's moves, with a margin to leave it.
+// The put-away: the bow stayed in the VR hand for as long as the GAME kept it in his (0.3 .. 7 s after the gesture), and
+// came back whenever the game took it out by itself (a block does: 1.6 .. 50 s in his logs). Now it is on his back from the
+// next copy on (kBowPutAway) and stays there, whatever the game does with its own, until he takes it out again (the
+// shoulder, an arrow) or an attack / an aim of his STARTS: then the game's truth again.
+enum BowWhere {
+    kBowOnBack = 0,      // as the game has it (on his back)
+    kBowGameHand = 1,    // in the VR hand: the game has it in his hand
+    kBowVrFromBack = 2,  // in the VR hand: taken out by the player, the game's own is still on his back
+    kBowPutAway = 3,     // on his back: put away by the player, the game's own is still in a hand
+};
+constexpr float kWeaponPtNear = 0.30f, kWeaponPtLeave = 0.36f;  // m
+struct WhereIn {
+    int jointHand = -1;           // the joint the game's bow hangs on: 0 his left hand, 1 his right hand, else none
+    bool weaponPoint = false;     // ... is his bow weapon point JOBowWeapon1
+    float jointToWrist = 1.f;     // ... to the game's left wrist, both of this copy's own pose (m)
+    bool vrOut = false;           // the player has the VR bow out
+    uint32_t putAways = 0;        // how often he has put it away so far
+    bool use = false;             // an attack or an aim of his plays
+    bool authored = false;        // a carry / climb / scene has the bow hand: the bow as the game has it
+};
+struct WhereState {
+    bool nearPt = false;     // (the weapon point's margin)
+    bool gameHand = false;   // the game has the bow in his left hand
+    bool putAway = false;    // put away by the player and not used since
+    bool usePrev = false;
+    uint32_t seen = 0;       // the put-aways handled
+};
+inline int WhereStep(WhereState& s, const WhereIn& in) {
+    s.nearPt = in.weaponPoint && in.jointToWrist < (s.nearPt ? kWeaponPtLeave : kWeaponPtNear);
+    s.gameHand = in.jointHand == 0 || s.nearPt;
+    if (in.putAways != s.seen) {
+        s.seen = in.putAways;
+        s.putAway = true;
+    } else if (in.vrOut || (in.use && !s.usePrev)) {  // (an attack still running at the put-away is not a new one)
+        s.putAway = false;
+    }
+    s.usePrev = in.use;
+    if (in.vrOut) return s.gameHand ? kBowGameHand : kBowVrFromBack;
+    const bool stowed = in.jointHand != 0 && in.jointHand != 1 && !in.weaponPoint;  // (the game has it on his back)
+    if (s.putAway && !stowed && !in.authored) return kBowPutAway;
+    return s.gameHand ? kBowGameHand : kBowOnBack;
+}
+inline bool BowInVrHand(int where) { return where == kBowGameHand || where == kBowVrFromBack; }
+
 }  // namespace gowvr::fp::bowrules

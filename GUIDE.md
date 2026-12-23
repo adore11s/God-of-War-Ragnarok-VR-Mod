@@ -128,11 +128,11 @@ Open the game's **pause menu**: the panel appears to the right of the floating s
 | Wall collision (first person) | On / Off (not working yet) |
 | Turning (first person) | Smooth / Snap |
 | Turning speed / Snap angle | 20 % … 100 % / 15° … 90° |
-| Camera closer (third person) | Off … 5 m (default 2 m): the game's camera moved toward your character |
+| Camera closer (third person) | Off … 5 m (default 25 cm): the game's camera moved toward your character |
 | Controller buttons | Xbox / PlayStation (PlayStation also shows a window with the PlayStation-only buttons) |
 | VR picture size (per eye) | 1440 … 2816, or Auto |
 | Rendering method | Native (default) / Mono |
-| VR controls (first person) | Show again: the FIRST PERSON, ATREUS' BOW and VR CONTROLS windows, once you are back in the game |
+| VR controls (first person) | Show again: the FIRST PERSON, ATREUS' BOW and VR CONTROLS windows, right away |
 
 **ENABLE CHEATS** (the window on the left, whenever the VR settings panel shows):
 
@@ -189,7 +189,8 @@ Open the game's **pause menu**: the panel appears to the right of the floating s
 | `fist_on_y` | 1 | Controllers without finger sensing (Meta Quest): hold Y for fists. 0 = a light grip squeeze |
 | `swing_speed` / `swing_travel` | 2.8 / 0.32 | How fast (m/s) and how far (m) a swing must move |
 | `f1_blades_heavy` | 0 | First person with the Blades: 1 = heavy attacks (hard chops, swings with the right trigger held, the two-handed slam); 0 = light attacks only, as with the axe |
-| `blades_follow_spins` / `blades_throw_open_hands` | 1 / 1 | The Blades' spinning moves (△ / Y) whirl them round your hands (0 = they stay in your fists) / your hands open while thrown Blades are out |
+| `blades_follow_spins` / `blades_throw_open_hands` | 1 / 1 | The Blades' spinning moves (△ / Y) whirl them round your hands (0 = they stay in your fists) / the throwing hand opens while its Blade is out |
+| `blades_throw_left_stays` | 1 | The Blade throw in first person (left trigger held + throw gesture): the left Blade stays in your hand and only the right one flies out (0 = the left one leaves your hand too) |
 | `blades_chain_drawn` | 1 | The Blades' loose chain runs from your hand to the Blade you see (0 = from Kratos' animated hand) |
 | `spear_button` / `spear_hold_ms` | 1 / 350 | The spear on ✕ / A in first person: 1 = held this long (a shorter press stays the game's ✕ / A), 2 = a press (✕ / A then never reaches the game in first person), 0 = off |
 | `bow_hand` / `archery` | 1 / 1 | Atreus' bow in your right hand, arrows in your left (0 = the other way round, as the game holds it) / the arrow-by-hand shooting (0 = off) |
@@ -215,6 +216,7 @@ Open the game's **pause menu**: the panel appears to the right of the floating s
 | `fist_impact_sounds` | 1 | The impact sounds of fist and shield hits play (0 = muted as before); the punches' shield swing sounds stay muted either way |
 | `fist_hit_sound` | 1 | First person with motion controls: a punch that hits an enemy plays the punch impact of the game's second R1 combo hit (the game gives the first hit, the one a motion punch always is, a shield-bash impact). Punching the air sounds as before; a real shield bash (block held) keeps its sound (0 = the game's) |
 | `bow_toggle_function` | 1 | Over the right shoulder Atreus' bow is drawn / put away by the game's own weapon function (0 = by a button press) |
+| `bow_toggle_instant` | 1 | Over the right shoulder the bow is out / away at once, like Kratos' axe and Blades (0 = with the game's draw / put-away animation) |
 | `bow_toggle_by_weapons` / `bow_arrow_show` | 0 / 1 | Over the right shoulder the bow is drawn or put away by where it is - in his hand or on his back (1 = by the game's weapons list, the old rule) / Atreus' arrow is shown in your hand and on the string the whole time (0 = only while the game aims) |
 | `weapon_mode_function` | 1 | The spear (✕ / A held) and putting the axe / Blades away over the shoulder use the game's own weapon switch (0 = button presses) |
 | `blades_rule` | 3 | The Blades: 3 = held on a grip learned from the game's own idle hold, out of your hands only for throws, the Y spin plays on the right arm; 2 / 1 = the older rules |
@@ -237,7 +239,7 @@ Open the game's **pause menu**: the panel appears to the right of the floating s
 | `spear_cloth` / `spear_aim_flip` | 1 / 1 | The spear's cloth hangs and swings with your hand, also when you roll it (0 = carried stiffly with the spear) / while you aim, the spear turns over the way the game holds it for the throw, and back when you let go (0 = it keeps its normal hold) |
 | `spear_hit_reach` / `boo_hit_reach` | 2.5 / 2.5 | The spear and the Blade of Olympus hit along their whole length, grip to point, out to this far from your hand (metres): the spear about 0.94 m round it, the sword about 0.10 m round its 2.4 m blade (the other weapons use `hit_radius`, 1.0) |
 | `desktop_hud_scale` | 1.00 | The HUD's size in the desktop window (1 = right to the window's edges; smaller = a margin all round) |
-| `welcome_menu_delay_s` | 1 | Seconds the welcome windows wait at the main menu (also while its Options are open) |
+| `welcome_delay_s` | 0 | Seconds the welcome windows wait after the headset first shows the game (then they stay up on every screen, also the flat ones, until you press START) |
 | `swing_cooldown_long_ms` | 150 | First person: the shortest time between two light attacks with the spear / the Blade of Olympus (other weapons: `swing_cooldown_ms`, 300) |
 | `hud_auto_shot` | 1 | Once a session in VR gameplay: the HUD's picture saved to gowrvr_logs/shots/hud_target.png and its size logged (0 = off) |
 | `f1_spear_heavy` / `spear_fixed_grip` | 0 / 1 | First person with the spear: 1 = heavy attacks / the spear held in your hand the way the game holds it in its idle (learned once and saved as `grip_spear_*`) |

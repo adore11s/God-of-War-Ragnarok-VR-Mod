@@ -44,7 +44,11 @@ int PadMode() { return 0; }
 bool PadConfirmHeld() { return false; }
 }  // namespace input
 namespace frame { int AutoRenderSize() { return 2560; } }
-namespace stereo { bool PauseMenuOpen() { return true; } }
+namespace stereo {
+bool PauseMenuOpen() { return true; }
+bool FrontEndOptionsOpen() { return false; }  // (the welcome windows' main menu rule, 2026-12-09)
+bool R1MainMenu() { return false; }
+}  // namespace stereo
 namespace vr { void XrHaptic(int, float, float, float) {} }
 }  // namespace gowvr
 

@@ -96,10 +96,11 @@ bool CombatHeroCaught();  // a hit / trap / struggle / sync move plays (the face
 // (drawbody_gowr) Atreus' bow in his left hand (Bow00 on a left-hand joint / at the left hand)
 bool AtreusBowInHand();
 // (drawbody_gowr) GoWR owner 2026-11-28 late ("find the function not touchpad. you know the same way the axe equping
-// works"): Atreus' bow drawn / put away by the game's own SCR_UseWeapon / SCR_StowWeapon (FUN_1409883e0 / FUN_140988970 on
-// his weapons). Request: any thread; the game thread does it (AtreusBowWeaponTick, from CombatTick). Result: 0 not
-// answered yet, 1 called (or nothing to do), -1 not possible (the pad then). GameDrawn: the bow among the game's drawn
-// weapons (-1 unknown)
+// works"): Atreus' bow drawn / put away by the game's own functions - since 2026-12-23 his weapon modes "Bow" / "Bare", as
+// Kratos' (SCR_UseWeapon / SCR_StowWeapon on the bow if that does not do it). Request: any thread; the game thread does it
+// (AtreusBowWeaponTick, from CombatTick). Result: 0 not answered yet (he may be busy: up to 1.6 s for a draw, 10 s for a
+// put-away - drawn on his back meanwhile), 1 done (or nothing to do), 2 left to the game (he stayed busy), -1 not possible
+// (the pad then). GameDrawn: the bow among the game's drawn weapons (-1 unknown)
 void AtreusBowRequest(bool draw);
 int AtreusBowRequestResult();
 int AtreusBowGameDrawn();
@@ -144,6 +145,10 @@ bool BladesOutRaw();      // BladesFreeRaw() or CombatBladesSpin(): the Blades l
 // (drawbody_gowr, any thread) the Blades are out of the drawn hands now / because of a throw or an L2 move (fists open)
 bool BladesFollowing();
 bool BladesThrownOut();
+// (drawbody_gowr, any thread) GoWR owner 2026-12-23 ("the left blade stays in hand and right hand still goes out of my hand
+// like it should"): hand 0 (left) keeps its Blade - grip, chain, closed fist, weight - while a throw / L2 move has the right
+// one out (gowrvr.ini blades_throw_left_stays 0 = both go out, as before). Always false for hand 1
+bool BladeStaysHeld(int hand);
 // (drawbody_gowr, any thread) GoWR owner 2026-11-29 ("the y mashing is not motion controls off on right arm you know where
 // the blade spins"): the Blades' Y twirl plays now - found from the game's right Blade point circling its wrist (the
 // twirl plays on a layer the mod cannot read; bladerules.h TwirlStep)

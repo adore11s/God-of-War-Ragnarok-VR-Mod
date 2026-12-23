@@ -1156,7 +1156,7 @@ void BladesToggle(int hand, float behind, float up, ULONGLONG now) {
 // the visual-script nodes SCR_UseWeapon / SCR_StowWeapon (STATIC FUN_140a74f60 -> FUN_1409883e0 / FUN_140988970 on the
 // creature's weapons, the bow found by name; fp/drawbody_gowr AtreusBowWeaponTick, run on the main thread). Only if that
 // is not possible (no bow weapon found) the pad: one press of action 13 (no "other control"). Checked 2.5 s later, logged
-struct BowToggleSt { BladesDraw press; ULONGLONG checkAt = 0, padAt = 0; bool want = false; int tries = 0; };
+struct BowToggleSt { BladesDraw press; ULONGLONG checkAt = 0, padAt = 0, giveUpAt = 0; bool want = false; int tries = 0; };
 BowToggleSt g_bowT;
 void BowPress(int action, ULONGLONG now, const char* why) {
     BYTE lt = 0, rt = 0;
@@ -1171,10 +1171,10 @@ void BowRequest(bool draw, ULONGLONG now, const char* why) {
     g_bowT.want = draw;
     g_bowT.tries = 0;
     g_bowT.checkAt = now + 2500;
-    g_bowT.padAt = now + 400;  // (the main thread's answer is in by then)
+    g_bowT.padAt = now + 400;  // (the main thread's answer is in by then - unless he is busy, GoWR 2026-12-23: it waits)
+    g_bowT.giveUpAt = now + (draw ? 2000 : 10400);
     fp::AtreusBowRequest(draw);
-    Log("vrmap: Atreus' bow - %s (%s): the game's own %s asked", draw ? "draw" : "put away", why,
-        draw ? "SCR_UseWeapon" : "SCR_StowWeapon");
+    Log("vrmap: Atreus' bow - %s (%s): the game's own weapon mode '%s' asked", draw ? "draw" : "put away", why, draw ? "Bow" : "Bare");
 }
 // in his hand: the game's own weapons when they could be read (drawbody AtreusBowGameDrawn), else where the bow hangs
 bool BowDrawnNow() {
@@ -1209,9 +1209,11 @@ void BowToggle(int hand, ULONGLONG now) {
 }
 void BowToggleTick(XINPUT_GAMEPAD* g, ULONGLONG now) {
     if (g_bowT.padAt && now >= g_bowT.padAt) {
-        g_bowT.padAt = 0;
+        const int res = fp::AtreusBowRequestResult();
+        const bool waiting = res == 0 && now < g_bowT.giveUpAt;  // (an attack / a hit / a block first: no button into it)
+        g_bowT.padAt = waiting ? now + 60 : 0;
         // the function was not possible (or the game thread never answered): the pad, once
-        if (fp::AtreusBowRequestResult() <= 0 && g_bowT.tries < 1) {
+        if (!waiting && res <= 0 && g_bowT.tries < 1) {
             ++g_bowT.tries;
             if (g_bowT.want) {
                 // GoWR 2026-11-29: the draw - a short L2 (the game brings his bow out to aim). The primary weapon control
@@ -1580,7 +1582,10 @@ void ArcheryTick(const vr::HandState& R, const vr::HandState& L, XINPUT_GAMEPAD*
     const char* runicName = runicBtn == 1 ? (bh ? "right trigger" : "left trigger") : runicBtn == 2 ? "right grip button"
                             : runicBtn == 3 ? "left grip button" : "(off)";
     in.runicHold = gripButton;
-    in.bowInHand = BowDrawnNow() || fp::AtreusBowInHand() || fp::AtreusVrBowOut();
+    // (GoWR 2026-12-23: the string can only be taken on the bow he SEES in his hand. The game's weapons counted too - by the
+    // wrong weapon (his bare hands), so "drawn" nearly always: a trigger pull near the other hand took the string of the bow
+    // on his back, and the bow came out again after a put-away)
+    in.bowInHand = fp::AtreusBowInHand() || fp::AtreusVrBowOut();
     in.gameBowReady = fp::AtreusBowGameInHand() || fp::AtreusBowGameDrawn() == 1;
     // (the drawn string's own pull of the last copy - the 90 % aim point is the string's 90 % the player sees)
     in.visualPull = fp::AtreusBowVisualPull();
@@ -1668,7 +1673,7 @@ void ArcheryTick(const vr::HandState& R, const vr::HandState& L, XINPUT_GAMEPAD*
     // shoulder it just wouldnt show up in my hand" - it is drawn in the VR hand from his back too), and with the game's bow
     // on his back the game's SCR_UseWeapon (as the right shoulder)
     if (o.event == 1 || o.event == 11) fp::AtreusVrBow(true, o.event == 1 ? "an arrow taken" : "the string taken");
-    if ((o.event == 1 || o.event == 3) && fp::AtreusBowGameDrawn() != 1 && !g_bowT.checkAt)
+    if ((o.event == 1 || o.event == 3) && fp::AtreusBowGameDrawn() != 1 && (!g_bowT.checkAt || !g_bowT.want))
         BowRequest(true, now, o.event == 1 ? "an arrow taken" : "an arrow nocked");
     if (o.aim) g->bLeftTrigger = 255;
     if (o.fire) {
@@ -1714,11 +1719,19 @@ bool VrGamepad(XINPUT_GAMEPAD* g) {
     if (!g_on.load()) return false;
     // GoW 2018 D-318 (v0.3.0; owner 2018: "make it mandatory they get through these windows"): while a welcome window is up
     // the controllers only point at it (vr/panel_gowr.cpp) - the game gets nothing from them, and no grip is left held
+    // (GoWR 2026-12-23: the windows now close over the game's menus too - the trigger pull that closed the last one is not the
+    // game's until it is let go, as Enter / A / Cross already were)
+    static bool welcomeTrigger[2] = {false, false};
     if (vr::WelcomeActive()) {
         g_gripHeld[0] = g_gripHeld[1] = g_shieldGrip = false;
+        welcomeTrigger[0] = welcomeTrigger[1] = true;
         return false;
     }
     vr::InputSnapshot s = vr::XrInput();
+    for (int h = 0; h < 2; ++h) {
+        if (s.hand[h].trigger < 0.2f) welcomeTrigger[h] = false;
+        else if (welcomeTrigger[h]) s.hand[h].trigger = 0.f;
+    }
     ULONGLONG now = GetTickCount64();
     const bool fresh = s.serial != g_lastSerial;
     if (fresh) { g_lastSerial = s.serial; g_lastSerialTick = now; }

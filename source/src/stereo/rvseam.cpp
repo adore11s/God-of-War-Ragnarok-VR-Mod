@@ -536,12 +536,12 @@ void SubtitleBlurTick(bool stereoNow) {
 // camera keeps its height) is added to the base of every eye build and of view 0's head camera (Level(C) + offset), and the
 // sound listener hears from there (audio_gowr). Only in VR third person (no first-person base), never on a 2D screen /
 // pause menu, only with the player character known (Kratos / Atreus in the player record) and after the session's first
-// load (never the title scene). gowrvr.ini camera_forward (metres, 0 .. 5, default 2; the panel row).
+// load (never the title scene). gowrvr.ini camera_forward (metres, 0 .. 5, default 0.25; the panel row).
 std::atomic<float> g_push[3] = {};
 std::atomic<bool> g_pushOn{false};
 void ThirdPersonPushTick(const Mat4& c) {
     float off[3] = {0.f, 0.f, 0.f};
-    float want = config::GetFloat("camera_forward", 2.f);
+    float want = config::GetFloat("camera_forward", kCameraForwardDefault);
     want = !(want > 0.f) ? 0.f : want > 5.f ? 5.f : want;
     float root[3];
     const char* why = nullptr;
