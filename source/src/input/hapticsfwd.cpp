@@ -665,6 +665,11 @@ bool MotionWanted() {
 }  // namespace
 
 void HapticsFwdInstall() {
+    if (!AddrHave({0x1405fcb70, 0x14187d180, 0x140694700, 0x1406948b0, 0x140694940, 0x140695600, 0x140695690, 0x1403bf980,
+                   0x143ac5eb8, 0x144e7dbd0, 0x144e7dbd8, 0x144e7dbf8, 0x144e7dc00})) {
+        Log("haptics: not everything they need was found in this build of the game - PS VR2 haptics off, the rumble stays");
+        return;
+    }
     const bool ok = DetourInstall(kHapticsSetup, (void*)&hk_Setup, (void**)&o_Setup);
     const bool okM = DetourInstall(kMotionPadDevice, (void*)&hk_PadDevice, (void**)&o_PadDevice);
     g_motionHooked = okM;

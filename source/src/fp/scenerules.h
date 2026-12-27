@@ -26,6 +26,17 @@
 //    _Revived_STNG, the revive roar; Atreus' DeathReSpawn posts _Revived_byAtreus) - both death*, scenes since D-233 - and
 //    the crushed death's way back ReSpawnF01 (hitDeathFlattenFront names it) was not: every *respawn* move. fp_gowr AnimTick
 //    adds the downed state itself (the hero's health at 0) whatever plays
+//  - (owner 2026-12-26) "there is animation where you are in a cable car, and it should be f3 especially since there is a section
+//    where you have to press r1 and R2 buttons, and those break when its not f3" - two of them in the game, both decoded
+//    (a branch's button = its command through FUN_140b334b0's mask: 0x1d L2, 0x1e R1, 0x1f R2, 0x32 L2 + R2 together):
+//    the cable-hauled TRAIN of Svartalfheim (sva_frg100 / 300 / 400): the ride envTrainRide* -> csSvartTrain_Intro -> the fight
+//    navSvartTrain_L / R_Idle -> attSvartTrain_* on R1 and R2, hitSvartTrain_* -> the brake navSvartTrain_Derail (R2). Only its
+//    cs* parts were scenes (BossScriptName): in between the idle was "walking" - the grip and the trigger were swing gestures,
+//    no R1 / R2 - and the view changed at every part. Asked before the hit exception: a hit in the fight stays the scene.
+//    The cable FERRY out of the Applecore (sva_aplc800_exit, with Tyr): envCableFerryPull_Slow01 (L2 + R2 together - the only
+//    moves in the game that use 0x32) -> envCableFerryEinherjarReact -> _FranticIdle / _Fast01 (O, mashed) -> _Exit.
+//    Not envSvartTrainLift* (the derailed train's puzzle beside the track: no branch from or to the ride), nor TrainAlign* /
+//    envTrainDetach* (that puzzle's levers)
 // Pure (any case in), shared with tools/scenetest.
 #include <cstring>
 
@@ -47,7 +58,7 @@ inline bool Starts(const char* s, const char* k) {
     return !k[i];
 }
 
-enum Kind { kNone = 0, kFreyrCarry, kThorJump, kAtreusTurret, kRealmTravel, kRespawn };
+enum Kind { kNone = 0, kFreyrCarry, kThorJump, kAtreusTurret, kRealmTravel, kRespawn, kCableFerry, kCableTrain };
 inline const char* KindName(int k) {
     switch (k) {
         case kFreyrCarry: return "carrying Freyr (the ambulance run)";
@@ -55,6 +66,8 @@ inline const char* KindName(int k) {
         case kAtreusTurret: return "Atreus' level shot (the R2 HOLD)";
         case kRealmTravel: return "the realm travel (choosing the realm)";
         case kRespawn: return "getting up again (respawn / revive)";
+        case kCableFerry: return "the cable ferry (hauled along its cable, L2 + R2)";
+        case kCableTrain: return "the cable-hauled train (the ride and its R1 / R2 fight)";
         default: return "none";
     }
 }
@@ -65,6 +78,8 @@ inline int SceneMoveKind(const char* a, bool kratos) {
     if (Has(a, "thorbuddy")) return kThorJump;
     if (!kratos && (Has(a, "attbowaimnewfb") || Has(a, "attbowshootnewfb") || Has(a, "_turret"))) return kAtreusTurret;
     if (Has(a, "envfasttravel") || Has(a, "fasttravelpushdooropen")) return kRealmTravel;
+    if (Has(a, "cableferry")) return kCableFerry;
+    if (Has(a, "trainride") || (Has(a, "svarttrain") && !Has(a, "svarttrainlift"))) return kCableTrain;
     // (a move named so - ReSpawnF01, DeathReSpawn*, a blend's ...#ReSpawnF01 - not the script command SCR_ThrowAndRespawnWeapon)
     if (Starts(a, "respawn") || Has(a, "#respawn") || Has(a, "deathrespawn")) return kRespawn;
     return kNone;

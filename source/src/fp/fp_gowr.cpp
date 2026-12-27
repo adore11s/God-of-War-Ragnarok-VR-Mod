@@ -418,7 +418,8 @@ bool SceneMovesOn() {
 }
 bool ScriptedName(const char* a) {
     // GoWR owner 2026-12-09: the Freyr carry, Thor's jump with Atreus, Atreus' level shots (the R2 HOLD), the realm travel,
-    // getting up again (respawn / the companion's revive) - before the hit exception: a hit inside the carry stays the scene
+    // getting up again (respawn / the companion's revive) - before the hit exception: a hit inside the carry stays the scene.
+    // 2026-12-26: the cable cars too (the Svartalfheim train's R1 / R2 fight, the Applecore's cable ferry)
     if (a[0] && SceneMovesOn() && scene::SceneMoveKind(a, PlayerIsKratos())) return true;
     // GoWR owner 2026-11-28 (Atreus as Kratos, B3): Atreus' death is hitDeath (r_atreus00.as has no death*) - a scene, as
     // Kratos' death*, not a hit reaction
@@ -483,6 +484,7 @@ bool Cinematic();  // (below: the game's cinematic mode)
 char g_anim[96] = "";
 std::atomic<bool> g_inShop{false}, g_sceneAnimating{false};  // D-257 / D-252
 ULONGLONG g_scriptedSeen = 0, g_finisherSeen = 0, g_shopSeen = 0, g_hitSeen = 0;
+std::atomic<ULONGLONG> g_ferrySeen{0};  // the last tick on the cable ferry (scenerules.h kCableFerry; read by vrmap)
 
 // GoWR owner 2026-11-28 ("these things should not be motion controlled (no motion controls on both hands): holding snow
 // as atreus no motion controls (R1 THROW, O DROP) F3 / atreus holding books F1"). Atreus' two-hand carries, from the
@@ -600,6 +602,7 @@ void AnimTick(uint8_t* hero) {
         if (kind && kind != lastKind && logs++ < 200)
             Log("fp: %s ('%s') - a scene: the cutscene setting, the plain controller (scene_moves)", scene::KindName(kind), a);
         lastKind = kind;
+        if (kind == scene::kCableFerry) g_ferrySeen = GetTickCount64();
     }
     const bool scriptedNow = downed || (tableOn ? (g_r3Kind == 2 || (ScriptedName(a) && g_r3Kind != 1)) : ScriptedName(a));
     if (strcmp(a, g_anim) != 0) {
@@ -2074,6 +2077,10 @@ float FpViewYaw() { return g_viewYaw; }
 float FpLookYaw() { return g_lookYaw.load(); }
 bool InShop() { return g_inShop.load(); }
 bool SceneAnimating() { return g_sceneAnimating.load(); }
+bool OnCableFerry() {
+    const ULONGLONG t = g_ferrySeen.load();
+    return t && GetTickCount64() - t < 500;
+}
 void FpBodyPivot(float* right, float* back) {
     *right = g_pivot[0].load();
     *back = g_pivot[1].load();

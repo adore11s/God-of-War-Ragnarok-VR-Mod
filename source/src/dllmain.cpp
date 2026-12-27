@@ -8,6 +8,7 @@
 #include "core/config.h"
 #include "core/target.h"
 #include "core/addr.h"
+#include "core/patch.h"
 #include "core/detour.h"
 #include "frame/d3d12_hooks.h"
 #include "diag/cmd.h"
@@ -52,6 +53,72 @@ DWORD WINAPI DevPluginThread(void*) {
     return 0;
 }
 
+// every hook of the mod. `early`: no thread can run game code yet, so none is suspended while patching
+void InstallAll(bool early) {
+    gowvr::diag::InstallCrashLog();
+    gowvr::DetourEarlyInstall(early);
+    gowvr::d3d::Install();
+    gowvr::stereo::RvSeamInstall();
+    gowvr::stereo::R1Install();
+    gowvr::stereo::PostFxInstall();
+    gowvr::stereo::SlEyesInstall();
+    gowvr::stereo::SkinPrevInstall();
+    gowvr::stereo::AudioInstall();  // GoW 2018 D-159 / D-162
+    gowvr::stereo::FrameAllocInstall();
+    gowvr::fp::FpInstall();
+    gowvr::fp::CheatsInstall();  // GoWR owner 2026-12-09: the ENABLE CHEATS window's meter-setter hook (before the dev plugin)
+    gowvr::frame::InstallRenderSize();
+    gowvr::input::VpadInstall();
+    gowvr::input::HapticsFwdInstall();  // the game's DualSense haptics -> PS VR2 (PSVR2Toolkit)
+    gowvr::DetourEarlyInstall(false);
+    gowvr::diag::StartCommandChannel();
+    if (HANDLE h = CreateThread(nullptr, 0, DevPluginThread, nullptr, 0, nullptr)) CloseHandle(h);
+    g_armed = true;
+}
+
+// D-187 (2026-12-27): a copy of the game whose code is still packed when this dll is loaded has nothing to find yet. It is
+// unpacked before the game's own first instruction; what that start-up code (the C runtime) asks for first is _initterm_e,
+// before any constructor of the game: that is the moment - one thread, nothing of the game run yet. (The runtime's question
+// for the time, for its security cookie, is skipped when Windows has set the cookie; it is only the second chance, for a
+// game that brings its own runtime.)
+constexpr char kRuntime[] = "api-ms-win-crt-runtime-l1-1-0.dll", kKernel[] = "KERNEL32.dll";
+using PFN_Initterm = int(__cdecl*)(void*, void*);
+using PFN_GetTime = void(WINAPI*)(LPFILETIME);
+PFN_Initterm o_Initterm = nullptr;
+PFN_GetTime o_GetTime = nullptr;
+int g_lateAsked = 0;  // (-1 = answered)
+void LateStart(const char* who) {
+    if (g_lateAsked < 0) return;
+    const int ask = ++g_lateAsked;
+    g_lateAsked = -1;  // (the search itself may ask for the time)
+    gowvr::Log("addr: the game starts now (%s) - its code is searched again", who);
+    const gowvr::AddrState st = gowvr::AddrInit();
+    if (st == gowvr::AddrState::kNotReadable && ask < 8) {  // (the unpacker's own question)
+        g_lateAsked = ask;
+        return;
+    }
+    void* unused = nullptr;
+    HMODULE game = GetModuleHandleW(nullptr);
+    if (o_Initterm) gowvr::PatchImport(game, kRuntime, "_initterm_e", (void*)o_Initterm, &unused);
+    if (o_GetTime) gowvr::PatchImport(game, kKernel, "GetSystemTimeAsFileTime", (void*)o_GetTime, &unused);
+    if (st == gowvr::AddrState::kOn) InstallAll(true);
+    else gowvr::Log("guard: %s -> fail closed, no hooks installed (flat game untouched)", gowvr::AddrBuildText());
+}
+int __cdecl hk_Initterm(void* first, void* last) {
+    LateStart("_initterm_e");
+    return o_Initterm(first, last);
+}
+void WINAPI hk_GetTime(LPFILETIME t) {
+    o_GetTime(t);
+    LateStart("GetSystemTimeAsFileTime");
+}
+bool WaitForStart() {
+    HMODULE game = GetModuleHandleW(nullptr);
+    const bool a = gowvr::PatchImport(game, kRuntime, "_initterm_e", (void*)&hk_Initterm, (void**)&o_Initterm);
+    const bool b = gowvr::PatchImport(game, kKernel, "GetSystemTimeAsFileTime", (void*)&hk_GetTime, (void**)&o_GetTime);
+    return a || b;
+}
+
 void OnAttach(bool staticLoad) {
     gowvr::LogOpen();
     {   // the release's default gowrvr.ini, written next to GoWR.exe on the first start (no launcher needed)
@@ -82,33 +149,22 @@ void OnAttach(bool staticLoad) {
                t.sizeOfImage, t.entryRva);
 
     gowvr::diag::InstallLoadDiag();  // before the guard and before vpad (its GetProcAddress hook chains onto this one)
-    // D-187: every game address is found by its byte signature, and the mod runs only when each was found exactly once
-    gowvr::AddrInit();
-    if (!gowvr::AddrUsable()) {
+    // D-187: every game address is found by its byte signatures; the mod runs when each one it needs was found (core/addr.h)
+    // (addr_test is a test: 1 = start late as with packed code, 2 / 4 see AddrPretend)
+    const int test = (int)gowvr::config::GetFloat("addr_test", 0.f);
+    gowvr::AddrPretend(test);
+    const gowvr::AddrState st = test & 1 ? gowvr::AddrState::kNotReadable : gowvr::AddrInit();
+    if (st == gowvr::AddrState::kNotReadable && staticLoad && WaitForStart()) {
+        gowvr::Log("addr: waiting for the game's first instruction");
+        return;
+    }
+    if (st != gowvr::AddrState::kOn) {
         gowvr::Log("guard: %s -> fail closed, no hooks installed (flat game untouched)", gowvr::AddrBuildText());
         return;
     }
     // xinput1_4.dll is a static import of GoWR.exe: its DllMain runs before the game's entry point, so no game thread
     // exists yet (D-110: patch without suspending loader threads under the loader lock)
-    gowvr::diag::InstallCrashLog();
-    gowvr::DetourEarlyInstall(staticLoad);
-    gowvr::d3d::Install();
-    gowvr::stereo::RvSeamInstall();
-    gowvr::stereo::R1Install();
-    gowvr::stereo::PostFxInstall();
-    gowvr::stereo::SlEyesInstall();
-    gowvr::stereo::SkinPrevInstall();
-    gowvr::stereo::AudioInstall();  // GoW 2018 D-159 / D-162
-    gowvr::stereo::FrameAllocInstall();
-    gowvr::fp::FpInstall();
-    gowvr::fp::CheatsInstall();  // GoWR owner 2026-12-09: the ENABLE CHEATS window's meter-setter hook (before the dev plugin)
-    gowvr::frame::InstallRenderSize();
-    gowvr::input::VpadInstall();
-    gowvr::input::HapticsFwdInstall();  // the game's DualSense haptics -> PS VR2 (PSVR2Toolkit)
-    gowvr::DetourEarlyInstall(false);
-    gowvr::diag::StartCommandChannel();
-    if (HANDLE h = CreateThread(nullptr, 0, DevPluginThread, nullptr, 0, nullptr)) CloseHandle(h);
-    g_armed = true;
+    InstallAll(staticLoad);
 }
 }  // namespace
 

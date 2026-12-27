@@ -48,6 +48,7 @@
 #include "../fp/drawplan.h"
 #include "../frame/d3d12slots.h"
 #include "../frame/d3d12_hooks.h"
+#include "../core/addr.h"
 #include "../core/config.h"
 #include "../core/perf.h"
 #include "../core/log.h"
@@ -1409,8 +1410,8 @@ void HudShot(ID3D12CommandQueue* q) {
 // orthographic view of size S spans S across the width up to 16:9, wider ones S x 9/16 high; FUN_140376d00 = the safe frame,
 // (DAT_14377fe40 + DAT_1424c28a8) % clamped to 90 .. 100, offsets DAT_1424c28ac / 28b0) - logged with the HUD target's shot
 void LogUiLayoutInputs(const char* when) {
-    const uintptr_t base = (uintptr_t)GetModuleHandleW(nullptr);
-    auto rd = [&](uint64_t va) { return base + (uintptr_t)(va - 0x140000000ull); };
+    auto rd = [](uint64_t va) { return GameVa(va); };
+    if (!AddrHave({0x14377fe3cull, 0x1424c2850ull, 0x14377fe40ull, 0x1424c28a8ull, 0x1424c28acull, 0x1424c28b0ull})) return;
     const float aspect = *(const float*)rd(0x14377fe3cull);
     const int* sz = (const int*)rd(0x1424c2850ull);
     const int safe = *(const int*)rd(0x14377fe40ull) + *(const int*)rd(0x1424c28a8ull);

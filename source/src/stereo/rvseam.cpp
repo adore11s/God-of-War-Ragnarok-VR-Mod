@@ -401,6 +401,7 @@ float* __fastcall hk_CompassCamera(uint8_t* cam) {
 // FUN_1409560c0 set it. While it is set (at most 3 s) the byte holds the player's own value. Always (compass_fp 0, the
 // default): the mod never touches the compass
 void CompassTick(bool menu) {
+    if (!AddrHave({0x1424c4262ull, 0x145b2fa1eull})) return;  // (not in this build: the setting stays the player's)
     uint8_t* c = (uint8_t*)GameVa(0x1424c4262ull);
     const uint8_t* savePending = (const uint8_t*)GameVa(0x145b2fa1eull);
     const ULONGLONG now = GetTickCount64();
@@ -463,6 +464,7 @@ void CompassTick(bool menu) {
 }
 
 void CombatHudTick() {
+    if (!AddrHave({0x1424c4267ull})) return;
     static int want = -2;
     if (want == -2) want = (int)config::GetFloat("f1_combat_hud", 2.f);
     uint8_t* v = (uint8_t*)GameVa(0x1424c4267ull);
@@ -510,7 +512,7 @@ void CombatHudTick() {
 void SubtitleBlurTick(bool stereoNow) {
     static const bool keep = config::GetFloat("vr_subtitle_blur", 0.f) > 0.5f;
     uint8_t* b = (uint8_t*)GameVa(0x1424c4275ull);
-    if (keep || !b) return;
+    if (keep || !AddrHave({0x1424c4275ull})) return;
     static bool forced = false;
     static uint8_t own = 0;
     if (stereoNow) {
@@ -975,16 +977,16 @@ bool RvSeamInstall() {
     // hk_RenderSettings' job). gowrvr.ini eye_history 0 = the game's previous camera (the last build) with DLSS too
     g_eyeHistOn = config::GetFloat("eye_history", 1.f) > 0.5f;
     Log("rvseam: per-eye camera history %s (eye_history)", g_eyeHistOn.load() ? "on with DLSS" : "off");
-    const bool tao = DetourCallSite(kRenderSettingsCall, (void*)&hk_RenderSettings);
+    const bool tao = DetourCallSite(kRenderSettingsCall, (void*)&hk_RenderSettings, kRenderSettingsUpdate);
     Log("rvseam: the render settings update %s (the game's temporal AO follows the per-eye cameras)", tao ? "taken over" : "NOT taken over");
     if (config::GetFloat("hud_peek_touch", 1.f) > 0.5f) {
-        g_touchHook = DetourCallSite(kHudTouchCall, (void*)&hk_TouchQuery);
-        const bool lua = g_touchHook.load() && DetourCallSite(kLuaTouchCall, (void*)&hk_LuaTouchQuery);
+        g_touchHook = DetourCallSite(kHudTouchCall, (void*)&hk_TouchQuery, kTouchQuery);
+        const bool lua = g_touchHook.load() && DetourCallSite(kLuaTouchCall, (void*)&hk_LuaTouchQuery, kTouchQuery);
         Log("rvseam: the HUD's touch queries %s / the script's FingerOnTouchpad %s (the left-hand HUD peek, D-262)",
             g_touchHook.load() ? "taken over" : "NOT taken over", lua ? "taken over" : "NOT taken over");
     }
     // GoWR owner 2026-12-09: the compass' camera call (kCompassCamCall) - installed whatever compass_head says (read live)
-    g_compassHook = DetourCallSite(kCompassCamCall, (void*)&hk_CompassCamera);
+    g_compassHook = DetourCallSite(kCompassCamCall, (void*)&hk_CompassCamera, kCameraMatrix);
     Log("rvseam: the HUD compass' camera call %s (in VR it reads where the head looks; compass_head 0 = the game camera's)",
         g_compassHook.load() ? "taken over" : "NOT taken over");
     return done;

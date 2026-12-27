@@ -1974,11 +1974,13 @@ bool VrGamepad(XINPUT_GAMEPAD* g) {
     // videos - the trigger is passed as held there) and not a pull that clicks the VR settings panel; a 2D screen or
     // a cutscene's start ends the aim
     static bool aimToggled = false, cinePrev = false;
-    const bool aimPress = config::GetFloat("aim_toggle", 0.f) > 0.5f, screen2D = stereo::R1Flat2DNow();
+    // GoWR owner 2026-12-26 (the cable ferry: L2 + R2 together haul it): there L2 is a button, not an aim - always as held (the
+    // game's own ferry script switches its aim toggle off too: LuaHook_SetAimToggleOff)
+    const bool aimPress = config::GetFloat("aim_toggle", 0.f) > 0.5f && !fp::OnCableFerry(), screen2D = stereo::R1Flat2DNow();
     {
         const bool cine = fp::InCinematic();
         if (!aimPress || screen2D || (cine && !cinePrev)) {
-            if (aimToggled) Log("vrmap: aiming (press) off - %s (D-286)", !aimPress ? "Hold chosen" : screen2D ? "a 2D screen" : "a cutscene");
+            if (aimToggled) Log("vrmap: aiming (press) off - %s (D-286)", !aimPress ? "Hold chosen / the cable ferry" : screen2D ? "a 2D screen" : "a cutscene");
             aimToggled = false;
         } else if (aimHeld && !aimWasHeld && L.active && !vr::PanelCapturesTrigger(0)) {
             aimToggled = !aimToggled;

@@ -34,6 +34,7 @@ int FpMode();              // the active mode of the last tick
 float FpViewYaw();         // F1: the detached view yaw (world, "back" axis convention)
 bool InShop();          // D-257: Kratos is at a shop (the vendor's moves, held 0.5 s) - any thread
 bool SceneAnimating();  // a cutscene / scripted scene plays (F3's scenes) - any thread
+bool OnCableFerry();    // hauling the cable ferry (scenerules.h kCableFerry, held 0.5 s): L2 is a held button there - any thread
 float FpLookYaw();         // F1: where the player looks (view yaw + head yaw) - 2018 ViewYaw
 void FpBodyPivot(float* right, float* back);  // F1: the view's eye point in the body frame - 2018 BodyPivot
 bool InCinematic();

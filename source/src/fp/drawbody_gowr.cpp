@@ -9675,7 +9675,7 @@ void KratosWeaponModeTick(uint8_t* hero) {
     }
     static bool dead = false;
     static const bool fnOn = config::GetFloat("weapon_mode_function", 1.f) > 0.5f;
-    if (dead || !fnOn || !GameScratchThread() || !GameVa(kSetWeaponModeVa) || !GameVa(kScrSetWeaponModeReasonVa)) {
+    if (dead || !fnOn || !GameScratchThread() || !AddrHave({kSetWeaponModeVa, kScrSetWeaponModeReasonVa})) {
         finish(-1, dead ? "the game's switch raised an exception before - the button instead"
                    : !fnOn ? "weapon_mode_function 0 - the button instead" : "no game thread / addresses here - the button instead");
         return;
@@ -9758,8 +9758,7 @@ void AtreusBowWeaponTick(uint8_t* hero) {
     static const bool fnOn = config::GetFloat("bow_toggle_function", 1.f) > 0.5f;
     static const bool instant = config::GetFloat("bow_toggle_instant", 1.f) > 0.5f;
     static const unsigned style = (unsigned)config::GetFloat("bow_draw_style", 2.f);
-    const bool can = !dead && fnOn && ok && bw.id >= 0 && GameScratchThread() && GameVa(kWeaponUseVa) && GameVa(kWeaponStowVa) &&
-                     GameVa(kScrWeaponReasonVa);
+    const bool can = !dead && fnOn && ok && bw.id >= 0 && GameScratchThread() && AddrHave({kWeaponUseVa, kWeaponStowVa, kScrWeaponReasonVa});
     const bool busy = CombatBusy() || CombatHeroCaught() || AtreusAimPlays() || AtreusBlockPlays();
     auto raised = [&](const char* what, DWORD code) {
         dead = true;
@@ -9807,7 +9806,7 @@ void AtreusBowWeaponTick(uint8_t* hero) {
     int r = 0;
     char t[1024];
     bool found = false;
-    if (cr && GameVa(kSetWeaponModeVa) && GameVa(kScrSetWeaponModeReasonVa) &&
+    if (cr && AddrHave({kSetWeaponModeVa, kScrSetWeaponModeReasonVa}) &&
         ModeTableSeh(cr, TagHash(draw ? "Bow" : "Bare"), &found, t, sizeof(t)) && found) {
         r = SetWeaponModeSeh(cr, TagHash(draw ? "Bow" : "Bare"), &code, instant ? 1 : 0);
         if (r < 0) raised("weapon-mode switch", code);

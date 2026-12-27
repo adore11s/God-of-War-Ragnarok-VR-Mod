@@ -1,6 +1,7 @@
 #include "detour.h"
 #include "addr.h"
 #include "log.h"
+#include "prologue.h"
 #include <windows.h>
 #include <tlhelp32.h>
 #include <atomic>
@@ -15,6 +16,8 @@ struct Installed {
     const HookSite* site;
     uint8_t* target;
     uint8_t* block;  // [relay 16][trampoline 32]
+    int stolen;
+    uint8_t was[16];  // the game's own bytes there (put back by DetourRemove)
 };
 std::vector<Installed> g_installed;
 // D-110: installs come from several threads (DllMain, the render thread's device creation, the command thread, the
@@ -76,11 +79,31 @@ bool SuspendOthers(std::vector<HANDLE>& out, uintptr_t lo, uintptr_t hi) {
     return clear;
 }
 
-// D-187: the recorded guard bytes, except the ones the address's signature leaves open on another build (moving fields)
-bool GuardOk(const HookSite& site, const uint8_t* target) {
-    for (int i = 0; i < 16; ++i)
-        if (target[i] != site.guard[i] && !AddrGuardMayDiffer(site.staticVa, i)) return false;
-    return true;
+// D-187: the image laid out as recorded: exactly the recorded bytes, as always
+bool GuardOk(const HookSite& site, const uint8_t* target) { return memcmp(target, site.guard, 16) == 0; }
+
+// How many bytes of the function's start the hook takes; 0 = not this function. On any other build the address was found by
+// its signatures (addr.h), so the first bytes may differ (another frame size, other registers saved): they must be whole
+// instructions that work anywhere (prologue.h)
+int StolenBytes(const HookSite& site, const uint8_t* target) {
+    if (!AddrHave({site.staticVa})) return 0;
+    if (AddrAsRecorded()) return GuardOk(site, target) ? site.stolen : 0;
+    if (memcmp(target, site.guard, site.stolen) == 0) return site.stolen;
+    const int n = prologue::Movable(target, 5);
+    if (n) Log("detour: %s starts with other instructions here - %d bytes taken (recorded %d)", site.name, n, site.stolen);
+    return n;
+}
+
+// A call the mod takes over: `call rel32` (5 bytes, its target compared with the recorded callee) or an indirect call
+// (its bytes as recorded)
+bool CallOk(const HookSite& site, const uint8_t* target, uint64_t callee) {
+    if (!AddrHave({site.staticVa})) return false;
+    if (AddrAsRecorded() && !GuardOk(site, target)) return false;
+    if (site.guard[0] != 0xe8) return memcmp(target, site.guard, site.stolen) == 0;
+    if (target[0] != 0xe8) return false;
+    int32_t rel;
+    memcpy(&rel, target + 1, 4);
+    return !callee || AddrConfirm(callee, (uintptr_t)target + 5 + rel);
 }
 
 void ResumeAll(std::vector<HANDLE>& ts) {
@@ -96,8 +119,9 @@ void ResumeAll(std::vector<HANDLE>& ts) {
 bool DetourInstall(const HookSite& site, void* hook, void** original) {
     std::lock_guard<std::mutex> lk(g_mu);  // D-110
     uint8_t* target = (uint8_t*)GameVa(site.staticVa);
-    if (!target || !GuardOk(site, target)) {
-        Log("detour: %s guard mismatch at %p -> not installed", site.name, target);
+    const int stolen = StolenBytes(site, target);
+    if (!stolen) {
+        Log("detour: %s %s at %p -> not installed", site.name, AddrHave({site.staticVa}) ? "guard mismatch" : "not found", target);
         return false;
     }
     uint8_t* block = AllocNear(target);
@@ -108,13 +132,13 @@ bool DetourInstall(const HookSite& site, void* hook, void** original) {
     uint8_t* relay = block;        // jmp [rip] -> hook
     uint8_t* tramp = block + 16;   // stolen bytes; jmp [rip] -> target + stolen
     WriteAbsJmp(relay, hook);
-    memcpy(tramp, target, site.stolen);
-    WriteAbsJmp(tramp + site.stolen, target + site.stolen);
+    memcpy(tramp, target, stolen);
+    WriteAbsJmp(tramp + stolen, target + stolen);
     FlushInstructionCache(GetCurrentProcess(), block, 64);
 
     std::vector<HANDLE> threads;
     for (int attempt = 0; !g_early.load(); ++attempt) {
-        if (SuspendOthers(threads, (uintptr_t)target, (uintptr_t)target + site.stolen)) break;
+        if (SuspendOthers(threads, (uintptr_t)target, (uintptr_t)target + stolen)) break;
         ResumeAll(threads);
         if (attempt == 20) {
             Log("detour: %s a thread kept executing the patch window -> not installed", site.name);
@@ -125,26 +149,28 @@ bool DetourInstall(const HookSite& site, void* hook, void** original) {
     }
     *original = tramp;
     DWORD old;
-    VirtualProtect(target, site.stolen, PAGE_EXECUTE_READWRITE, &old);
+    VirtualProtect(target, stolen, PAGE_EXECUTE_READWRITE, &old);
     uint8_t patch[16];
     memset(patch, 0x90, sizeof(patch));
     patch[0] = 0xE9;
     int32_t rel = (int32_t)(relay - (target + 5));
     memcpy(patch + 1, &rel, 4);
-    memcpy(target, patch, site.stolen);
-    VirtualProtect(target, site.stolen, old, &old);
-    FlushInstructionCache(GetCurrentProcess(), target, site.stolen);
+    memcpy(target, patch, stolen);
+    VirtualProtect(target, stolen, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), target, stolen);
     ResumeAll(threads);
-    g_installed.push_back({&site, target, block});
-    Log("detour: %s installed at %p (stolen %d, relay %p)", site.name, target, site.stolen, relay);
+    Installed in{&site, target, block, stolen, {}};
+    memcpy(in.was, tramp, stolen);
+    g_installed.push_back(in);
+    Log("detour: %s installed at %p (stolen %d, relay %p)", site.name, target, stolen, relay);
     return true;
 }
 
-bool DetourCallSite(const HookSite& site, void* fn) {
+bool DetourCallSite(const HookSite& site, void* fn, uint64_t callee) {
     std::lock_guard<std::mutex> lk(g_mu);  // D-110
     uint8_t* target = (uint8_t*)GameVa(site.staticVa);
-    if (!target || site.stolen < 5 || !GuardOk(site, target)) {
-        Log("detour: call site %s guard mismatch at %p -> not installed", site.name, target);
+    if (!target || site.stolen < 5 || !CallOk(site, target, callee)) {
+        Log("detour: call site %s %s at %p -> not installed", site.name, AddrHave({site.staticVa}) ? "guard mismatch" : "not found", target);
         return false;
     }
     uint8_t* block = AllocNear(target);
@@ -168,12 +194,14 @@ bool DetourCallSite(const HookSite& site, void* fn) {
     int32_t rel = (int32_t)(block - (target + 5));
     memcpy(patch + 1, &rel, 4);
     DWORD old;
+    Installed in{&site, target, block, site.stolen, {}};
+    memcpy(in.was, target, site.stolen);
     VirtualProtect(target, site.stolen, PAGE_EXECUTE_READWRITE, &old);
     memcpy(target, patch, site.stolen);
     VirtualProtect(target, site.stolen, old, &old);
     FlushInstructionCache(GetCurrentProcess(), target, site.stolen);
     ResumeAll(threads);
-    g_installed.push_back({&site, target, block});
+    g_installed.push_back(in);
     Log("detour: call site %s patched at %p (relay %p)", site.name, target, block);
     return true;
 }
@@ -182,7 +210,7 @@ bool DetourCaseCall(const HookSite& site, int callOffset, const uint8_t* call, i
     std::lock_guard<std::mutex> lk(g_mu);  // D-110
     uint8_t* target = (uint8_t*)GameVa(site.staticVa);
     if (!target || site.stolen < 5 || site.stolen > callOffset || callOffset > 64 || callLen < 2 ||
-        !GuardOk(site, target) || memcmp(target + callOffset, call, callLen) != 0 ||
+        !AddrHave({site.staticVa}) || !GuardOk(site, target) || memcmp(target + callOffset, call, callLen) != 0 ||
         target[callOffset + callLen] != 0xE9) {
         Log("detour: case %s guard mismatch at %p -> not installed", site.name, target);
         return false;
@@ -222,12 +250,14 @@ bool DetourCaseCall(const HookSite& site, int callOffset, const uint8_t* call, i
     const int32_t r = (int32_t)(block - (target + 5));
     memcpy(patch + 1, &r, 4);
     DWORD old;
+    Installed in{&site, target, block, site.stolen, {}};
+    memcpy(in.was, target, site.stolen);
     VirtualProtect(target, site.stolen, PAGE_EXECUTE_READWRITE, &old);
     memcpy(target, patch, site.stolen);
     VirtualProtect(target, site.stolen, old, &old);
     FlushInstructionCache(GetCurrentProcess(), target, site.stolen);
     ResumeAll(threads);
-    g_installed.push_back({&site, target, block});
+    g_installed.push_back(in);
     Log("detour: case %s patched at %p (stub %p, continues at %p)", site.name, target, block, cont);
     return true;
 }
@@ -240,10 +270,10 @@ bool DetourRemove(const HookSite& site) {
         std::vector<HANDLE> threads;
         SuspendOthers(threads, 0, 0);
         DWORD old;
-        VirtualProtect(in.target, site.stolen, PAGE_EXECUTE_READWRITE, &old);
-        memcpy(in.target, site.guard, site.stolen);
-        VirtualProtect(in.target, site.stolen, old, &old);
-        FlushInstructionCache(GetCurrentProcess(), in.target, site.stolen);
+        VirtualProtect(in.target, in.stolen, PAGE_EXECUTE_READWRITE, &old);
+        memcpy(in.target, in.was, in.stolen);
+        VirtualProtect(in.target, in.stolen, old, &old);
+        FlushInstructionCache(GetCurrentProcess(), in.target, in.stolen);
         ResumeAll(threads);
         // The relay/trampoline block is leaked on purpose: a thread may still be returning through it.
         g_installed.erase(g_installed.begin() + i);

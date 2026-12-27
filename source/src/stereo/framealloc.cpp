@@ -121,7 +121,7 @@ void RecordsInstall() {
     }
     g_records = mem;
     g_recordsCap = cap;
-    if (!DetourCallSite(kRecordsAllocCall, (void*)&hk_RecordsAlloc)) {  // the array must come with the limits
+    if (!DetourCallSite(kRecordsAllocCall, (void*)&hk_RecordsAlloc, kHeapAlloc)) {  // the array must come with the limits
         g_records = nullptr;
         g_recordsCap = kRecordsGame;
         for (uint64_t va : kRecordLimitSites) PatchImm32(va, 0x3d, cap, kRecordsGame);

@@ -115,6 +115,15 @@ target_compile_options(gowrvr PRIVATE $<$<AND:$<CONFIG:Release>,$<COMPILE_LANGUA
 # /PDBALTPATH: the dll names its symbols file by name only, never by the folder it was built in
 target_link_options(gowrvr PRIVATE $<$<CONFIG:Release>:/DEBUG /OPT:REF /OPT:ICF /PDBALTPATH:xinput1_4.pdb>)
 
+# D-187 (2026-12-27, any build of the game): addrtest.exe runs the mod's own address search (src/core/addr.cpp) and hook
+# length count (src/core/prologue.h) over GoWR.exe and over altered copies of its code (tools/re/buildsim.py). build
+# target addrtest
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tools/addrtest/addrtest.cpp")
+  add_executable(addrtest EXCLUDE_FROM_ALL tools/addrtest/addrtest.cpp src/core/addr.cpp)
+  target_compile_definitions(addrtest PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+  target_compile_options(addrtest PRIVATE /W4 /utf-8 /O2)
+endif()
+
 # GoW 2018 D-328 (v0.3.0): welcome_preview.exe - every welcome window drawn by the mod's own code (src/vr/welcome_draw.cpp
 # + the built-in fonts) saved as PNGs in docs/visuals; build target welcome_preview, run build/Release/welcome_preview.exe
 add_executable(welcome_preview EXCLUDE_FROM_ALL tools/welcome_preview/welcome_preview.cpp src/vr/welcome_draw.cpp
@@ -167,7 +176,7 @@ target_compile_options(chesttest PRIVATE /utf-8)
 add_executable(cheatstest EXCLUDE_FROM_ALL tools/cheatstest/cheatstest.cpp)
 target_compile_options(cheatstest PRIVATE /utf-8)
 # GoWR owner 2026-12-09: scenetest.exe runs src/fp/scenerules.h (the Freyr carry, Thor's jump, Atreus' R2 HOLD shots, the
-# realm travel, getting up again; Atreus' game aim), src/fp/traverserules.h SpearSwingMove and src/stereo/compasshead.h (the
+# realm travel, getting up again, the cable cars; Atreus' game aim), src/fp/traverserules.h SpearSwingMove and src/stereo/compasshead.h (the
 # compass read from the head) on the decoded move names (tools/scenetest/names.txt, tools/re/scenemoves_gowr.py), the
 # owner's logs and head poses. build target scenetest
 add_executable(scenetest EXCLUDE_FROM_ALL tools/scenetest/scenetest.cpp)

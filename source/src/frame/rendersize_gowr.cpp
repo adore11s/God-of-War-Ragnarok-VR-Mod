@@ -488,7 +488,7 @@ void InstallRenderSize() {
     g_windowPx = dw >= 240 && dw <= 4096 ? dw : 0;
     const bool b = PatchImport((HMODULE)g_base, "user32.dll", "GetWindowPlacement", (void*)&hk_GetWindowPlacement,
                                (void**)&o_GetWindowPlacement);
-    const bool s = DetourCallSite(kSaveWindowSize, (void*)&hk_SaveWindowSize);
+    const bool s = DetourCallSite(kSaveWindowSize, (void*)&hk_SaveWindowSize, kWindowSizeGetVa);
     Log("rendersize: installed (GetWindowPlacement %s, the settings save's window size %s) - square picture %s, desktop "
         "window %d", b ? "hooked" : "NOT hooked", s ? "hooked" : "NOT hooked",
         config::GetFloat("square_picture", 1.f) > 0.5f ? "in VR" : "off", g_windowPx);
